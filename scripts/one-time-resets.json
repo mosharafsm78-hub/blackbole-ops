@@ -5264,5 +5264,16 @@
     "id": "2026-11-29-accounts-book-setup",
     "fn": "ledger:seed",
     "args": {}
+  },
+  {
+    "id": "2026-11-29-saju-books-enter",
+    "fn": "team:grantStaffPerms",
+    "args": {
+      "name": "Saju",
+      "perms": [
+        "books.view",
+        "books.enter"
+      ]
+    }
   }
 ]

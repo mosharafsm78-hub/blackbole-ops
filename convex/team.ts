@@ -327,3 +327,18 @@ export const grantRolePerm = internalMutation({
     return { ok: true, had: r.permissions.includes(a.perm) }
   },
 })
+
+/** One-time: give one active staff member (matched by part of their name) extra permissions on top of their role. */
+export const grantStaffPerms = internalMutation({
+  args: { name: v.string(), perms: v.array(v.string()) },
+  handler: async (ctx, a) => {
+    const term = a.name.trim().toLowerCase()
+    const hits = (await ctx.db.query("staff").collect()).filter((s) => s.active && s.name.toLowerCase().includes(term))
+    if (hits.length !== 1) throw new ConvexError(`Expected one active staff named like "${a.name}", found ${hits.length}: ${hits.map((h) => h.name).join(", ")}`)
+    const s = hits[0]
+    const extra = [...new Set([...(s.extraPerms ?? []), ...a.perms])]
+    const denied = (s.deniedPerms ?? []).filter((p) => !a.perms.includes(p))
+    await ctx.db.patch(s._id, { extraPerms: extra, deniedPerms: denied })
+    return { staff: s.name, extraPerms: extra }
+  },
+})
