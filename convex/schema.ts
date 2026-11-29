@@ -1184,4 +1184,81 @@ export default defineSchema({
     /** Pairs-per-product plan for the month (targetPlan.ts ProductPlan), re-made weekly. */
     plan: v.optional(v.any()),
   }).index("by_month", ["month"]),
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Accounts book — double-entry bookkeeping (see convex/ledgerRules.ts for the rules in plain words).
+  // glAccounts = Chart of Accounts. journals = vouchers (every entry, any status). glLines = the posted lines only,
+  // one row per debit/credit line, so ledgers, trial balance and statements read straight from here.
+  // All amounts in poisha (whole numbers).
+  // ---------------------------------------------------------------------------------------------------------------
+  glAccounts: defineTable({
+    code: v.string(),
+    name: v.string(),
+    type: v.string(), // asset | liability | equity | income | expense
+    kind: v.optional(v.string()), // cash | bank | mobile | loan | fixed | normal
+    group: v.string(), // display group inside the type ("Cash & bank", "Marketing", ...)
+    cf: v.optional(v.string()), // cash-flow section override: operating | investing | financing
+    bankName: v.optional(v.string()),
+    accountNo: v.optional(v.string()),
+    lender: v.optional(v.string()), // loans: who lent the money
+    loanAmount: v.optional(v.number()), // loans: principal (poisha)
+    loanDate: v.optional(v.string()),
+    loanTerms: v.optional(v.string()), // interest, tenure, instalment — free text
+    note: v.optional(v.string()),
+    active: v.boolean(),
+    system: v.optional(v.boolean()), // seeded account: name editable, never deletable
+    createdAt: v.number(),
+  }).index("by_code", ["code"]),
+
+  journals: defineTable({
+    no: v.number(), // JV-000123
+    date: v.string(), // accounting day YYYY-MM-DD (Bangladesh)
+    type: v.string(), // receipt | payment | transfer | journal | loan | opening | reversal
+    status: v.string(), // pending | posted | rejected | void
+    memo: v.string(), // narration: what this money was for
+    party: v.optional(v.string()), // paid to / received from
+    reference: v.optional(v.string()), // cheque no., bKash TrxID, invoice no.
+    lines: v.array(v.object({ accountId: v.id("glAccounts"), debit: v.number(), credit: v.number(), memo: v.optional(v.string()) })),
+    total: v.number(), // total debit (= total credit)
+    loanId: v.optional(v.id("glAccounts")), // "paid from this loan": tags spending to a loan so its use is traceable
+    files: v.optional(v.array(v.object({ id: v.id("_storage"), name: v.string() }))),
+    createdBy: v.string(),
+    createdAt: v.number(),
+    approvedBy: v.optional(v.string()),
+    approvedAt: v.optional(v.number()),
+    rejectedBy: v.optional(v.string()),
+    rejectReason: v.optional(v.string()),
+    voidedBy: v.optional(v.string()),
+    voidReason: v.optional(v.string()),
+    reversalOf: v.optional(v.id("journals")),
+    reversedBy: v.optional(v.id("journals")),
+    editedBy: v.optional(v.string()),
+    editedAt: v.optional(v.number()),
+  })
+    .index("by_no", ["no"])
+    .index("by_status_date", ["status", "date"])
+    .index("by_date", ["date"])
+    .index("by_loan", ["loanId"]),
+
+  glLines: defineTable({
+    journalId: v.id("journals"),
+    accountId: v.id("glAccounts"),
+    date: v.string(),
+    debit: v.number(),
+    credit: v.number(),
+    memo: v.optional(v.string()),
+  })
+    .index("by_account_date", ["accountId", "date"])
+    .index("by_date", ["date"])
+    .index("by_journal", ["journalId"]),
+
+  // Accounts book audit log: every create / edit / post / reject / void / lock, who and when. Never edited.
+  glAudit: defineTable({
+    at: v.number(),
+    byName: v.string(),
+    action: v.string(),
+    journalId: v.optional(v.id("journals")),
+    accountId: v.optional(v.id("glAccounts")),
+    detail: v.string(),
+  }).index("by_at", ["at"]).index("by_journal", ["journalId"]),
 })

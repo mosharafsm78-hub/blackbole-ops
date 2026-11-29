@@ -5259,5 +5259,10 @@
         "Sizes: EU 39–44"
       ]
     }
+  },
+  {
+    "id": "2026-11-29-accounts-book-setup",
+    "fn": "ledger:seed",
+    "args": {}
   }
 ]
