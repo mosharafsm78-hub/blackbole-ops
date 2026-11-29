@@ -5170,5 +5170,43 @@
         }
       ]
     }
+  },
+  {
+    "id": "2026-11-29-le-canoa-mule-fake-stock",
+    "fn": "stockCheck:createProductWithFakeStock",
+    "args": {
+      "name": "Le Canoa Resort Suede Mule",
+      "imageUrl": "https://cdn.shopify.com/s/files/1/0648/0507/7129/files/le-canoa-suede-mule-1.jpg?v=1795940488",
+      "color": "Olive",
+      "skuPrefix": "BB-SH-LCRSM-OLIVE",
+      "sizes": [
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44"
+      ],
+      "price": 1780,
+      "weightKg": 0.4,
+      "fakeQty": 10
+    }
+  },
+  {
+    "id": "2026-11-29-le-canoa-mule-copy",
+    "fn": "stockCheck:setProductCopy",
+    "args": {
+      "name": "Le Canoa Resort Suede Mule",
+      "description": "The Le Canoa Resort Suede Mule in olive green. A relaxed backless slip-on with a soft suede-look upper, moc-toe stitching and a chunky black ridged sole. Easy to wear for the resort, the weekend or around town. Sizes 39–44.",
+      "features": [
+        "Backless slip-on mule, on and off in seconds",
+        "Soft suede-look upper in a rich olive green",
+        "Classic moc-toe stitching with contrast thread detail",
+        "Embossed logo patch on the vamp",
+        "Chunky black ridged sole for grip and light cushioning",
+        "Soft grey lining and comfortable footbed",
+        "Sizes 39 to 44"
+      ]
+    }
   }
 ]
