@@ -311,7 +311,9 @@ export const list = query({
     }
 
     const status = tab === "new" || tab === "followup" ? "open" : tab
-    const rows = await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", status)).order("desc").take(400)
+    // Open carts: same newest-1000 slice the tab counts use, so a tab never shows a number its list cannot reach
+    // (a 400 cap here hid older follow-ups while the badge and the tab still counted them).
+    const rows = await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", status)).order("desc").take(status === "open" ? 1000 : 400)
     const out: Row[] = []
     for (const c of rows) {
       if (c.isArchived) continue // legacy rows have no field at all, so this is false for them
@@ -341,7 +343,7 @@ export const badge = query({
     const now = Date.now()
     const open = (await ctx.db.query("checkouts")
       .withIndex("by_status", (q) => q.eq("status", "open").lte("shopUpdatedAt", now - ABANDON_AFTER))
-      .take(1000)).filter((c) => !c.isArchived && hasPhone(c))
+      .order("desc").take(1000)).filter((c) => !c.isArchived && hasPhone(c))
     return open.filter((c) => c.callCount === 0).length + open.filter((c) => c.followUpAt && c.followUpAt <= now).length
   },
 })
@@ -352,7 +354,7 @@ export const counts = query({
     const s = await currentStaff(ctx)
     if (!s) return null
     const now = Date.now()
-    const open = (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "open")).take(1000))
+    const open = (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "open")).order("desc").take(1000))
       .filter((c) => !c.isArchived && hasPhone(c) && now - c.shopUpdatedAt >= ABANDON_AFTER)
     const since = now - 30 * 86400000
     const convertedAll = await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "converted")).take(2000)
