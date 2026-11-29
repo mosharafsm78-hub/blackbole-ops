@@ -55,6 +55,13 @@ async function seedChart(ctx: MutationCtx) {
   return SEED_ACCOUNTS.length
 }
 
+/** Maker-checker: whoever created or last corrected an entry is its maker and can't approve or void it. */
+function isMaker(j: { createdBy: string; createdById?: Id<"staff">; editedBy?: string; editedById?: Id<"staff"> }, staff: Doc<"staff">) {
+  if (j.createdById ? j.createdById === staff._id : j.createdBy === staff.name) return true
+  if (j.editedById ? j.editedById === staff._id : j.editedBy === staff.name) return true
+  return false
+}
+
 const jvNo = (n: number) => `JV-${String(n).padStart(6, "0")}`
 
 function cleanLines(lines: Line[]): Line[] {
@@ -231,8 +238,10 @@ export const saveEntry = mutation({
       const loan = await ctx.db.get(a.loanId)
       if (!loan || loan.kind !== "loan") throw new ConvexError("That loan was not found.")
     }
-    const canPost = hasPerm(me.perms, "books.approve")
-    if (canPost) await assertOpen(ctx, a.date)
+    // Maker-checker: every entry waits for a DIFFERENT person with approval rights, even if its maker is an admin
+    const canPost = false
+    const isApprover = hasPerm(me.perms, "books.approve")
+    await assertOpen(ctx, a.date)
     const body = {
       date: a.date, type: a.type, memo, party: a.party?.trim() || undefined, reference: a.reference?.trim() || undefined,
       lines, total, loanId: a.loanId, files: a.files?.length ? a.files : undefined,
@@ -241,10 +250,10 @@ export const saveEntry = mutation({
       const old = await ctx.db.get(a.id)
       if (!old) throw new ConvexError("Entry not found.")
       if (old.status !== "pending" && old.status !== "rejected") throw new ConvexError("Posted entries can't be edited. Void it and enter it again.")
-      if (old.createdBy !== me.staff.name && !canPost) throw new ConvexError("Only the person who made this entry or an approver can correct it.")
+      if (!isMaker(old, me.staff) && !isApprover) throw new ConvexError("Only the person who made this entry or an approver can correct it.")
       const status = canPost ? "posted" : "pending"
       await ctx.db.patch(a.id, {
-        ...body, status, editedBy: me.staff.name, editedAt: Date.now(),
+        ...body, status, editedBy: me.staff.name, editedById: me.staff._id, editedAt: Date.now(),
         rejectedBy: undefined, rejectReason: undefined,
         ...(canPost ? { approvedBy: me.staff.name, approvedAt: Date.now() } : {}),
       })
@@ -255,7 +264,7 @@ export const saveEntry = mutation({
     const no = await nextCounter(ctx, "journal")
     const status = canPost ? "posted" : "pending"
     const id = await ctx.db.insert("journals", {
-      no, ...body, status, createdBy: me.staff.name, createdAt: Date.now(),
+      no, ...body, status, createdBy: me.staff.name, createdById: me.staff._id, createdAt: Date.now(),
       ...(canPost ? { approvedBy: me.staff.name, approvedAt: Date.now() } : {}),
     })
     if (canPost) await post(ctx, (await ctx.db.get(id))!)
@@ -288,14 +297,14 @@ export const createLoan = mutation({
     await audit(ctx, me.staff.name, "loan.create", `${code} Loan — ${lender} · ${a.amount / 100}`, { accountId: loanId })
     const lines: Line[] = [{ accountId: a.depositTo, debit: a.amount, credit: 0 }, { accountId: loanId, debit: 0, credit: a.amount }]
     await validate(ctx, "receipt", a.date, lines)
-    const canPost = hasPerm(me.perms, "books.approve")
-    if (canPost) await assertOpen(ctx, a.date)
+    const canPost = false // maker-checker: another approver posts it
+    await assertOpen(ctx, a.date)
     const no = await nextCounter(ctx, "journal")
     const id = await ctx.db.insert("journals", {
       no, date: a.date, type: "loan", status: canPost ? "posted" : "pending",
       memo: `Loan received from ${lender}`, party: lender, reference: a.reference?.trim() || undefined,
       lines, total: a.amount, loanId, files: a.files?.length ? a.files : undefined,
-      createdBy: me.staff.name, createdAt: Date.now(), ...(canPost ? { approvedBy: me.staff.name, approvedAt: Date.now() } : {}),
+      createdBy: me.staff.name, createdById: me.staff._id, createdAt: Date.now(), ...(canPost ? { approvedBy: me.staff.name, approvedAt: Date.now() } : {}),
     })
     if (canPost) await post(ctx, (await ctx.db.get(id))!)
     await audit(ctx, me.staff.name, canPost ? "create+post" : "create", `${jvNo(no)} loan ${a.date} · ${a.amount / 100}`, { journalId: id })
@@ -321,6 +330,7 @@ export const approve = mutation({
     const j = await ctx.db.get(id)
     if (!j) throw new ConvexError("Entry not found.")
     if (j.status !== "pending") throw new ConvexError("Only pending entries can be approved.")
+    if (isMaker(j, me.staff)) throw new ConvexError("You made or corrected this entry, so someone else must approve it (maker-checker rule).")
     await validate(ctx, j.type === "loan" ? "receipt" : j.type, j.date, j.lines)
     await assertOpen(ctx, j.date)
     await ctx.db.patch(id, { status: "posted", approvedBy: me.staff.name, approvedAt: Date.now() })
@@ -353,6 +363,7 @@ export const voidEntry = mutation({
     const j = await ctx.db.get(id)
     if (!j) throw new ConvexError("Entry not found.")
     if (j.status !== "posted" || j.type === "reversal") throw new ConvexError("Only posted entries can be voided.")
+    if (isMaker(j, me.staff)) throw new ConvexError("You made this entry, so someone else must void it (maker-checker rule).")
     const why = reason.trim()
     if (!why) throw new ConvexError("Give a reason.")
     const lock = await lockedUntil(ctx)
@@ -363,7 +374,7 @@ export const voidEntry = mutation({
       no, date, type: "reversal", status: "posted", memo: `Void of ${jvNo(j.no)}: ${why}`, party: j.party, reference: j.reference,
       lines: j.lines.map((l) => ({ accountId: l.accountId, debit: l.credit, credit: l.debit, memo: l.memo })),
       total: j.total, loanId: j.loanId, reversalOf: id,
-      createdBy: me.staff.name, createdAt: Date.now(), approvedBy: me.staff.name, approvedAt: Date.now(),
+      createdBy: me.staff.name, createdById: me.staff._id, createdAt: Date.now(), approvedBy: me.staff.name, approvedAt: Date.now(),
     })
     await post(ctx, (await ctx.db.get(rid))!)
     await ctx.db.patch(id, { status: "void", voidedBy: me.staff.name, voidReason: why, reversedBy: rid })

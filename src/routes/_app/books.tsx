@@ -7,7 +7,7 @@ import { toast } from "sonner"
 import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, Check, FileText, Landmark, Lock, Paperclip, Plus, Printer, Trash2, X } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
-import { Guard } from "@/components/app-shell"
+import { Guard, useMe } from "@/components/app-shell"
 import { Empty, Loading, PageHeader, Pill, Stat } from "@/components/bits"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -92,7 +92,7 @@ function BooksPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Accounts book" sub="Double-entry books: every taka in and out. Debits always equal credits; posted entries are never edited — mistakes are voided with a reverse entry.">
+      <PageHeader title="Accounts book" sub="Double-entry books: every taka in and out. Debits always equal credits. Every entry is approved by someone other than the person who made it; posted entries are never edited — mistakes are voided with a reverse entry.">
         {can.enter && (
           <div className="flex flex-wrap gap-2 no-print">
             <Button size="sm" onClick={() => setEntry({ kind: "receipt" })} data-testid="books-money-in"><ArrowDownLeft /> Money in</Button>
@@ -665,7 +665,7 @@ function EntryDialog({ kind: initialKind, edit, accounts, onClose }: { kind: Ent
       setBusy(true)
       const id = await save({ id: edit?._id, type: kind, date, memo, party: party || undefined, reference: reference || undefined, lines: built, loanId: (loanId || undefined) as any, files })
       void id
-      toast.success("Saved")
+      toast.success("Saved — waiting for approval by another person")
       onClose()
     } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
   }
@@ -766,7 +766,7 @@ function LoanDialog({ accounts, onClose }: { accounts: Acc[]; onClose: () => voi
               if (!depositTo) throw new Error("Pick the account the money came into")
               setBusy(true)
               await create({ lender, amount: toPoisha(amt), date, depositTo: depositTo as any, terms: terms || undefined, reference: reference || undefined, files })
-              toast.success("Loan recorded"); onClose()
+              toast.success("Loan saved — waiting for approval by another person"); onClose()
             } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
           }}>Save loan</Button>
         </DialogFooter>
@@ -777,6 +777,8 @@ function LoanDialog({ accounts, onClose }: { accounts: Acc[]; onClose: () => voi
 
 function JournalDialog({ id, can, onClose, onEdit }: { id: Id<"journals">; can: { enter: boolean; approve: boolean; admin: boolean }; onClose: () => void; onEdit: (j: any) => void }) {
   const j = useQuery(api.ledger.journal, { id })
+  const me = useMe()
+  const mine = !!j && (j.createdBy === me.name || j.editedBy === me.name) // maker-checker: makers can't approve or void
   const approve = useMutation(api.ledger.approve)
   const reject = useMutation(api.ledger.reject)
   const voidIt = useMutation(api.ledger.voidEntry)
@@ -815,10 +817,11 @@ function JournalDialog({ id, can, onClose, onEdit }: { id: Id<"journals">; can: 
         )}
         {j && (
           <DialogFooter className="flex-wrap gap-2">
-            {j.status === "pending" && can.approve && <Button onClick={() => run(() => approve({ id }), "Approved & posted")} data-testid="entry-approve"><Check /> Approve & post</Button>}
+            {j.status === "pending" && can.approve && mine && <span className="mr-auto self-center text-xs text-muted-foreground">You entered this — another approver must post it.</span>}
+            {j.status === "pending" && can.approve && !mine && <Button onClick={() => run(() => approve({ id }), "Approved & posted")} data-testid="entry-approve"><Check /> Approve & post</Button>}
             {(j.status === "pending" || j.status === "rejected") && can.enter && j.type !== "loan" && <Button variant="outline" onClick={() => onEdit(j)}>Correct</Button>}
-            {j.status === "pending" && can.enter && <Button variant="outline" onClick={() => setMode("reject")}>{can.approve ? "Reject" : "Withdraw"}</Button>}
-            {j.status === "posted" && j.type !== "reversal" && can.approve && <Button variant="outline" onClick={() => setMode("void")}>Void (reverse)</Button>}
+            {j.status === "pending" && can.enter && <Button variant="outline" onClick={() => setMode("reject")}>{can.approve && !mine ? "Reject" : "Withdraw"}</Button>}
+            {j.status === "posted" && j.type !== "reversal" && can.approve && !mine && <Button variant="outline" onClick={() => setMode("void")}>Void (reverse)</Button>}
           </DialogFooter>
         )}
       </DialogContent>

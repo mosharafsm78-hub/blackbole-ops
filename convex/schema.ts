@@ -1223,6 +1223,7 @@ export default defineSchema({
     loanId: v.optional(v.id("glAccounts")), // "paid from this loan": tags spending to a loan so its use is traceable
     files: v.optional(v.array(v.object({ id: v.id("_storage"), name: v.string() }))),
     createdBy: v.string(),
+    createdById: v.optional(v.id("staff")), // maker — can never approve or void their own entry
     createdAt: v.number(),
     approvedBy: v.optional(v.string()),
     approvedAt: v.optional(v.number()),
@@ -1233,6 +1234,7 @@ export default defineSchema({
     reversalOf: v.optional(v.id("journals")),
     reversedBy: v.optional(v.id("journals")),
     editedBy: v.optional(v.string()),
+    editedById: v.optional(v.id("staff")), // last person who corrected it counts as a maker too
     editedAt: v.optional(v.number()),
   })
     .index("by_no", ["no"])
