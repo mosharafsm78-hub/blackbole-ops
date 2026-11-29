@@ -1236,8 +1236,10 @@ export default defineSchema({
     editedBy: v.optional(v.string()),
     editedById: v.optional(v.id("staff")), // last person who corrected it counts as a maker too
     editedAt: v.optional(v.number()),
+    importKey: v.optional(v.string()), // set on rows imported from WhatsApp records, so a rerun never duplicates
   })
     .index("by_no", ["no"])
+    .index("by_import", ["importKey"])
     .index("by_status_date", ["status", "date"])
     .index("by_date", ["date"])
     .index("by_loan", ["loanId"]),
