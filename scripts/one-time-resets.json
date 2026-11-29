@@ -5208,5 +5208,41 @@
         "Sizes 39 to 44"
       ]
     }
+  },
+  {
+    "id": "2026-11-29-rivets-chocolate-fake-stock",
+    "fn": "stockCheck:createProductWithFakeStock",
+    "args": {
+      "name": "BlackBole Rivets DualTone Sandal - Chocolate Version",
+      "imageUrl": "https://cdn.shopify.com/s/files/1/0648/0507/7129/files/rivets-dualtone-chocolate-2.jpg?v=1795952697",
+      "color": "Chocolate",
+      "skuPrefix": "BB-SH-RDTS-CHOC",
+      "sizes": [
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44"
+      ],
+      "price": 1380,
+      "weightKg": 0.4,
+      "fakeQty": 10
+    }
+  },
+  {
+    "id": "2026-11-29-rivets-chocolate-copy",
+    "fn": "stockCheck:setProductCopy",
+    "args": {
+      "name": "BlackBole Rivets DualTone Sandal - Chocolate Version",
+      "description": "The Rivets DualTone in chocolate is an H-cut slide with a smooth brown leather-finish upper and a chocolate suede overlay, sitting on a cushioned black suede-lined footbed and a lightweight grooved sole. Easy to slip on, made for all-day comfort. Sizes 39–44.",
+      "features": [
+        "Upper: brown leather-finish strap + chocolate suede overlay",
+        "H-cut slide design, easy to slip on",
+        "Footbed: soft cushioned black suede lining",
+        "Sole: lightweight, grooved anti-slip outsole",
+        "Sizes: EU 39–44"
+      ]
+    }
   }
 ]
