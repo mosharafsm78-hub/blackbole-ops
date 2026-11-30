@@ -14,7 +14,8 @@ const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods
 export const USD_TO_BDT = 127
 export const MARKUP = 3
 export const FREIGHT = 750
-export const BOOKING = 200
+/** Shopify price of a pre-order = its booking money: the delivery charge, "from Tk 90" (Tk 130 outside Dhaka, chosen at booking). Was Tk 200 until 30 Nov 2026. */
+export const BOOKING = 90
 export const FAKE_PAIRS = 10
 export const STANDARD_SIZES = ["40", "41", "42", "43", "44"]
 const ONLINE_STORE = "gid://shopify/Publication/133467144329"
@@ -298,12 +299,12 @@ export function buildSpec(r: Raw, taken?: Set<string>, markup = MARKUP): Spec {
     `<li><strong>Colours:</strong> ${esc(colours.map((c) => c.name).join(", "))}</li>`,
     `<li><strong>Sizes:</strong> ${sizeText}</li>`,
   ].filter(Boolean).join("")
-  const descriptionHtml = `<p>${esc(intro)}</p><ul>${li}</ul><p><strong>Pre-order.</strong> Book your pair today with just Tk ${BOOKING}. It reaches you in 15 to 20 days, and you pay the rest on delivery.</p>`
+  const descriptionHtml = `<p>${esc(intro)}</p><ul>${li}</ul><p><strong>Pre-order.</strong> Book your pair today by paying only the delivery charge (Tk 90 inside Dhaka, Tk 130 outside Dhaka). It reaches you in 15 to 20 days, and you pay the price on delivery.</p>`
   return {
     alibabaId: id, title: t, handle: slug(t), type: meta.type, boot: !!meta.boot, usd, price: priceOf(usd, markup), cost: costOf(usd), abbr, colours, sizes, images,
     descriptionHtml,
     seoTitle: `${t} for Men – Pre-Order | BlackBole`,
-    seoDescription: `${t.replace(/^(\w)/, (c) => c)} in ${colourText}, ${sizeText}. Pre-order: book with Tk ${BOOKING}, pay the rest on delivery in 15–20 days.`,
+    seoDescription: `${t.replace(/^(\w)/, (c) => c)} in ${colourText}, ${sizeText}. Pre-order: book with just the delivery charge, pay the price on delivery in 15–20 days.`,
   }
 }
 

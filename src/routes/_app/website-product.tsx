@@ -360,7 +360,7 @@ function Pricing({ f, preOrder, setAllVars }: { f: Form; preOrder: boolean; setA
         <Field label={preOrder ? "Booking (paid online)" : "Price"} hint={!preOrder && ops !== null && effAll !== null && effAll !== ops ? `Website price. Ops price is ${taka(ops)}.` : !preOrder ? "Leave empty to use the Ops price." : undefined}>
           <Money value={price ?? ""} placeholder={price === null ? "Varies" : String(effAll ?? "")} onChange={(v) => setAllVars({ price: v })} />
         </Field>
-        <Field label={preOrder ? "Full price" : "Compare-at price"} hint={preOrder ? "The shopper pays this minus the booking on delivery." : "Shown crossed out. Must be higher than the price."}>
+        <Field label={preOrder ? "Full price" : "Compare-at price"} hint={preOrder ? "The shopper pays this in full on delivery (the booking is only the delivery charge)." : "Shown crossed out. Must be higher than the price."}>
           <Money value={cmp ?? ""} placeholder={cmp === null ? "Varies" : preOrder ? "Required" : "—"} onChange={(v) => setAllVars({ compareAt: v })} />
         </Field>
       </div>
@@ -425,14 +425,10 @@ function PreOrderMoney({ f, bd }: { f: Form; bd: boolean }) {
   return (
     <div className="rounded-lg border bg-muted/30 p-3 text-xs leading-relaxed">
       <div className="mb-1 font-medium text-foreground">How the shopper pays</div>
-      {bd ? (
-        <p className="text-muted-foreground">Pays the <b className="text-foreground">{taka(p)}</b> booking online (it is the delivery charge, no extra delivery). Pays <b className="text-foreground">{taka(full - p)}</b> in cash on delivery. Full price {taka(full)}.</p>
-      ) : (
-        <p className="text-muted-foreground">Pays <b className="text-foreground">{taka(p)}</b> booking + delivery online. Pays <b className="text-foreground">{taka(full - p)}</b> in cash on delivery. Full price {taka(full)}.</p>
-      )}
-      <p className="mt-1.5 text-muted-foreground">Booking money = the “Booking” price ({bd ? "৳90 for Bangladesh" : "৳500 for China"}). Full price = the “Full price”.</p>
+      <p className="text-muted-foreground">Books by paying only the delivery charge online: <b className="text-foreground">৳90</b> inside Dhaka or <b className="text-foreground">৳130</b> outside Dhaka (chosen when booking). Pays the full price <b className="text-foreground">{taka(full)}</b> in cash on delivery.{!bd && " China pre-orders can also pay in full online for 15% off."}</p>
+      <p className="mt-1.5 text-muted-foreground">The “Booking” price is ৳90 for every pre-order (shown as “Book from ৳90”). Full price = the “Full price”.</p>
       {!ok && <p className="mt-1.5 font-medium text-tone-red">Full price is missing, so the website uses twice the booking. Fill it in under Pricing.</p>}
-      {p !== (bd ? 90 : 500) && <p className="mt-1.5 font-medium text-tone-amber">The booking is {taka(p)}, not the usual {bd ? "৳90" : "৳500"}. Check the Booking price.</p>}
+      {p !== 90 && <p className="mt-1.5 font-medium text-tone-amber">The booking is {taka(p)}, not the usual ৳90. Check the Booking price.</p>}
     </div>
   )
 }
@@ -566,7 +562,7 @@ function Variants({ f, set, preOrder, locations }: { f: Form; set: <K extends ke
         </td>
         <td className="py-1.5 pr-3">
           <Money className="w-28" value={v.compareAt} placeholder={preOrder ? "Required" : "—"} invalid={badCmp}
-            title={preOrder ? "Full price of the pair. The shopper pays it minus the booking on delivery." : badCmp ? "Compare-at should be higher than the price" : "Crossed-out price"}
+            title={preOrder ? "Full price of the pair. The shopper pays it in full on delivery." : badCmp ? "Compare-at should be higher than the price" : "Crossed-out price"}
             onChange={(x) => setVar(i, { compareAt: x })} />
         </td>
         <td className={cn("py-1.5 pr-3 text-right tabular-nums", qty(v) <= 0 && "text-muted-foreground")}>{qty(v)}</td>
@@ -577,7 +573,7 @@ function Variants({ f, set, preOrder, locations }: { f: Form; set: <K extends ke
 
   return (
     <Section title="Variants" flush
-      sub={preOrder ? "Pre-order: Booking is paid online, Full price minus booking on delivery." : `${f.vars.length} variant${f.vars.length === 1 ? "" : "s"} · ${total} available · prices are the website's selling prices`}
+      sub={preOrder ? "Pre-order: the delivery charge is paid online to book, the full price on delivery." : `${f.vars.length} variant${f.vars.length === 1 ? "" : "s"} · ${total} available · prices are the website's selling prices`}
       action={<>
         {f.vars.length > 1 && !grouped && <Button size="sm" variant="ghost" title="Sort by size (39, 40, 41…)" onClick={() => {
           const key = (v: Var) => f.options.map((o) => v.options[o] ?? "").join(" ") || v.title

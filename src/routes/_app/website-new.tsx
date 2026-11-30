@@ -26,7 +26,8 @@ export const Route = createFileRoute("/_app/website-new")({
   component: () => <WebsiteGuard><TooltipProvider delayDuration={200}><NewProduct /></TooltipProvider></WebsiteGuard>,
 })
 
-const BOOKING = { china: 500, bangladesh: 90 } as const
+// Shopify price of a pre-order = the booking money = the delivery charge ("from Tk 90"; Tk 130 outside Dhaka is chosen at booking)
+const BOOKING = { china: 90, bangladesh: 90 } as const
 const DEFAULT_TITLE = "Default Title"
 type Opt = { name: string; values: string[] }
 type Row = { key: string; title: string; options: Record<string, string>; sku: string; price: string; compareAt: string; cost: string; barcode: string; test: string }

@@ -1,14 +1,17 @@
-// China pre-order checkout (Emon, 19 Nov 2026). Two ways to order a China pre-order on the website:
-//   • Book:     pay only the booking money now (৳200 = the Shopify price), no delivery charge at checkout.
-//               The rest of the price AND the ৳90 delivery charge are collected on delivery.
-//   • Pay full: pay the full price −15%, plus the ৳90 delivery charge, now. Nothing is collected on delivery.
+// Pre-order checkout (Emon, 1 Dec 2026). Every pre-order on the website (China, Bangladesh-made, women's, watches) is
+// booked by paying ONLY the delivery charge now: Tk 90 inside Dhaka, Tk 130 outside Dhaka. The whole product price is
+// collected on delivery. China pre-orders can instead be paid in full now: price −15% plus the same delivery charge,
+// and nothing is collected on delivery.
 // The website calls this endpoint; Ops builds a Shopify checkout (draft order) with exactly those amounts and sends
-// the customer to it. Prices always come from Shopify, never from the browser. Bangladesh pre-orders are not allowed here.
+// the customer to it. Prices always come from Shopify, never from the browser.
+// (Until 30 Nov 2026 China pre-orders were booked with a flat Tk 200 and the Tk 90 delivery was collected on delivery.)
 import { httpAction } from "./_generated/server"
 import { shopifyGql } from "./shopifyStock"
 
 export const PRE_FULL_OFF = 0.15
-export const PRE_DELIVERY = 90
+/** Delivery charge = the booking money: inside Dhaka / outside Dhaka. */
+export const PRE_DELIVERY = { dhaka: 90, outside: 130 } as const
+export type PreZone = keyof typeof PRE_DELIVERY
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -25,14 +28,27 @@ export function isChinaPreorder(tags: string[], preFee: unknown): boolean {
   return t.some((x) => x.startsWith("supplier-") || x === "made-in-china")
 }
 
-/** What the customer pays now, and what is left for the rider, for one unit. */
-export function preorderAmounts(price: number, compareAt: number, mode: "book" | "full") {
-  const full = compareAt > price ? compareAt : price * 2
+/** Any pre-order booked online (not a "drop" sold as full cash on delivery). */
+export function isBookablePreorder(tags: string[]): boolean {
+  const t = tags.map((x) => x.toLowerCase())
+  return t.includes("pre-order") && !t.includes("preorder-cod")
+}
+
+/** Full product price of a pre-order: the compare-at price (very old items: twice the Shopify price). */
+export function preorderFullPrice(price: number, compareAt: number) {
+  return compareAt > price ? compareAt : price * 2
+}
+
+/** What the customer pays now (delivery charge, or the paid-in-full price) and what the rider collects, for one unit. */
+export function preorderAmounts(price: number, compareAt: number, mode: "book" | "full", zone: PreZone = "dhaka") {
+  const full = preorderFullPrice(price, compareAt)
+  const shipping = PRE_DELIVERY[zone]
   if (mode === "full") {
     const unit = Math.round(full * (1 - PRE_FULL_OFF))
-    return { full, unit, shipping: PRE_DELIVERY, dueOnDelivery: 0 }
+    return { full, unit, shipping, dueOnDelivery: 0 }
   }
-  return { full, unit: price, shipping: 0, dueOnDelivery: full - price + PRE_DELIVERY }
+  // booking: the product line is Tk 0 now (its full price is noted on the line); only the delivery charge is paid
+  return { full, unit: 0, shipping, dueOnDelivery: full }
 }
 
 export const preorderCheckoutHttp = httpAction(async (ctx, req) => {
@@ -42,6 +58,7 @@ export const preorderCheckoutHttp = httpAction(async (ctx, req) => {
     if (text.length > 5000) return json({ ok: false, error: "Too big" }, 413)
     const b = JSON.parse(text)
     const mode: "book" | "full" = b.mode === "full" ? "full" : "book"
+    const zone: PreZone = b.zone === "outside" ? "outside" : "dhaka"
     const variantNum = String(b.variantId ?? "").replace(/\D/g, "")
     const qty = Math.min(3, Math.max(1, Math.floor(Number(b.qty) || 1)))
     if (!variantNum) return json({ ok: false, error: "Choose a size first" }, 400)
@@ -51,16 +68,16 @@ export const preorderCheckoutHttp = httpAction(async (ctx, req) => {
     const v = d?.productVariant
     if (!v) return json({ ok: false, error: "This size was not found" }, 404)
     if (!v.availableForSale) return json({ ok: false, error: "That size is sold out" }, 409)
-    if (!isChinaPreorder(v.product.tags ?? [], v.product.metafield?.value)) return json({ ok: false, error: "Not available for this product" }, 400)
+    const tags: string[] = v.product.tags ?? []
+    if (!isBookablePreorder(tags)) return json({ ok: false, error: "Not available for this product" }, 400)
+    const china = isChinaPreorder(tags, v.product.metafield?.value)
+    if (mode === "full" && !china) return json({ ok: false, error: "Paying in full is only for China pre-orders" }, 400)
 
-    const a = preorderAmounts(Number(v.price), Number(v.compareAtPrice ?? 0), mode)
+    const a = preorderAmounts(Number(v.price), Number(v.compareAtPrice ?? 0), mode, zone)
+    const where = zone === "outside" ? "outside Dhaka" : "inside Dhaka"
     const attrs: { key: string; value: string }[] = [{ key: "Pre-order", value: `Arrives in ${preDays} days` }, { key: "Full price", value: fmt(a.full) }]
-    if (mode === "full") {
-      attrs.push({ key: "Paid in full", value: `15% off · ${fmt(a.unit)}` }, { key: "Due on delivery", value: "Tk 0 (paid in full)" })
-    } else {
-      // "_" notes are hidden from the customer at checkout (Emon: just "book now with Tk 200, rest on delivery"); Ops still reads them
-      attrs.push({ key: "Booking paid", value: fmt(a.unit) }, { key: "_Delivery charge on delivery", value: fmt(PRE_DELIVERY) }, { key: "_Due on delivery", value: fmt(a.dueOnDelivery) })
-    }
+    if (mode === "full") attrs.push({ key: "Paid in full", value: `15% off · ${fmt(a.unit)}` }, { key: "Due on delivery", value: "Tk 0 (paid in full)" })
+    else attrs.push({ key: "Due on delivery", value: fmt(a.full) })
     // the shopper's ad link (utm_*, fbclid, landing page) goes on the order so Ops can match it to the Meta campaign
     const extra: { key: string; value: string }[] = []
     if (b.attrs && typeof b.attrs === "object") {
@@ -71,18 +88,19 @@ export const preorderCheckoutHttp = httpAction(async (ctx, req) => {
     const input: any = {
       lineItems: [{
         variantId: v.id, quantity: qty, customAttributes: attrs,
-        // pay in full: the line shows the full price crossed out with a "15% off" discount, so the customer sees the saving
+        // booking: the pair is Tk 0 now, its full price is paid on delivery. Pay in full: the full price is shown crossed
+        // out with a "15% off" discount, so the customer sees the saving
         ...(mode === "full" ? {
           priceOverride: { amount: String(a.full), currencyCode: "BDT" },
           appliedDiscount: { title: "15% off · paid in full", description: "15% off for paying in full", valueType: "FIXED_AMOUNT", value: a.full - a.unit },
-        } : {}),
+        } : { priceOverride: { amount: "0", currencyCode: "BDT" } }),
       }],
-      shippingLine: { title: mode === "full" ? "Delivery" : "Delivery (pay on delivery)", priceWithCurrency: { amount: String(a.shipping), currencyCode: "BDT" } },
-      tags: ["pre-order", "china-pre-order", mode === "full" ? "pre-order-paid-full" : "pre-order-booking"],
-      customAttributes: [{ key: "Pre-order payment", value: mode === "full" ? "Paid in full (15% off)" : "Booking only" }, ...extra],
+      shippingLine: { title: mode === "full" ? `Delivery (${where})` : `Delivery charge ${where} (booking, paid now)`, priceWithCurrency: { amount: String(a.shipping), currencyCode: "BDT" } },
+      tags: ["pre-order", "pre-order-delivery-advance", ...(china ? ["china-pre-order"] : []), mode === "full" ? "pre-order-paid-full" : "pre-order-booking"],
+      customAttributes: [{ key: "Pre-order payment", value: mode === "full" ? "Paid in full (15% off)" : `Delivery charge only (${where})` }, ...extra],
       note: mode === "full"
-        ? `China pre-order paid in full: ${fmt(a.unit)} + ${fmt(PRE_DELIVERY)} delivery. Nothing to collect on delivery.`
-        : `China pre-order booking: ${fmt(a.unit)} paid. Collect ${fmt(a.dueOnDelivery)} on delivery (incl. ${fmt(PRE_DELIVERY)} delivery).`,
+        ? `Pre-order paid in full: ${fmt(a.unit * qty)} + ${fmt(a.shipping)} delivery (${where}). Nothing to collect on delivery.`
+        : `Pre-order booking: delivery charge ${fmt(a.shipping)} (${where}) paid. Collect ${fmt(a.full * qty)} on delivery.`,
       allowDiscountCodesInCheckout: false,
     }
     const r = await shopifyGql(ctx, `mutation($input: DraftOrderInput!) { draftOrderCreate(input: $input) { draftOrder { id invoiceUrl totalPriceSet { shopMoney { amount } } } userErrors { field message } } }`, { input })
