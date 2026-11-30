@@ -656,13 +656,21 @@ export const loans = query({
       // A voided entry and its reversal cancel out: leave both out so "received" and "repaid" show only real money
       const all = await ctx.db.query("glLines").withIndex("by_account_date", (q) => q.eq("accountId", loan._id)).collect()
       const ls: typeof all = []
+      // Full history of the loan, each line labelled: borrowed, interest charged, or repaid
+      const history: { id: string; no: number; date: string; memo: string; kind: "borrowed" | "interest" | "repaid"; amount: number }[] = []
+      let interest = 0
       for (const l of all) {
         const j = await ctx.db.get(l.journalId)
-        if (j && (j.status === "void" || j.reversalOf)) continue
+        if (!j || j.status === "void" || j.reversalOf) continue
         ls.push(l)
+        const isInterest = l.credit > 0 && j.lines.some((x) => byId.get(x.accountId)?.code === "6420" && x.debit > 0)
+        if (isInterest) interest += l.credit
+        history.push({ id: j._id, no: j.no, date: l.date, memo: j.memo, kind: l.debit > 0 ? "repaid" : isInterest ? "interest" : "borrowed", amount: l.debit || l.credit })
       }
       const received = ls.reduce((x, l) => x + l.credit, 0)
       const repaid = ls.reduce((x, l) => x + l.debit, 0)
+      const borrowed = received - interest
+      const firstBorrowed = history.filter((h) => h.kind === "borrowed").map((h) => h.date).sort()[0]
       const tagged = (await ctx.db.query("journals").withIndex("by_loan", (q) => q.eq("loanId", loan._id)).collect()).filter((j) => j.status === "posted" || j.status === "void" || j.type === "reversal")
       const spend = new Map<string, { name: string; amount: number }>()
       let spent = 0
@@ -684,13 +692,15 @@ export const loans = query({
         if (j.type !== "reversal" && j.status === "posted") entries.push({ id: j._id, no: j.no, date: j.date, memo: j.memo, party: j.party, amount: j.total })
       }
       out.push({
-        id: loan._id, code: loan.code, name: loan.name, lender: loan.lender, principal: loan.loanAmount ?? 0, date: loan.loanDate, terms: loan.loanTerms, active: loan.active,
-        received, repaid, owed: received - repaid, spent, unaccounted: received - spent,
+        id: loan._id, code: loan.code, name: loan.name, lender: loan.lender, principal: loan.loanAmount || borrowed, date: loan.loanDate || firstBorrowed, terms: loan.loanTerms, active: loan.active,
+        received, borrowed, interest, repaid, owed: received - repaid, spent, unaccounted: borrowed - spent,
+        history: history.sort((a, b) => (a.date === b.date ? b.no - a.no : a.date < b.date ? 1 : -1)),
         spending: [...spend.values()].filter((x) => x.amount).sort((a, b) => b.amount - a.amount),
         entries: entries.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 200),
       })
     }
-    return out.sort((a, b) => (a.date ?? "") < (b.date ?? "") ? 1 : -1)
+    // Loans still owed first (biggest first), then paid-off ones, closed accounts last
+    return out.sort((a, b) => (Number(b.active) - Number(a.active)) || (Number(b.owed > 0) - Number(a.owed > 0)) || (b.owed - a.owed) || ((a.date ?? "") < (b.date ?? "") ? 1 : -1))
   },
 })
 

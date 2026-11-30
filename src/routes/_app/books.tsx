@@ -589,43 +589,78 @@ function Loans({ onOpen, canEnter, onNew }: { onOpen: (id: Id<"journals">) => vo
   if (d === undefined) return <Loading />
   if (!d) return <Empty title="No access" />
   if (!d.length) return <Empty title="No loans recorded">{canEnter ? <Button size="sm" className="mt-2" onClick={onNew}><Landmark /> Record a loan</Button> : null}</Empty>
+  const open = d.filter((l) => l.active && l.owed > 0)
+  const totalOwed = d.reduce((x, l) => x + Math.max(0, l.owed), 0)
+  const KIND = {
+    borrowed: { label: "Borrowed", sign: "+", cls: "text-tone-orange" },
+    interest: { label: "Interest", sign: "+", cls: "text-tone-red" },
+    repaid: { label: "Repaid", sign: "−", cls: "text-tone-green" },
+  } as const
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">When you pay something with loan money, pick the loan in “Paid from loan” on the Money out form. Then each loan shows exactly where its money went, and how much is still not accounted for.</p>
-      {d.map((l) => (
-        <div key={l.id} className="rounded-xl border bg-card" data-testid="loan-card">
-          <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-            <span className="font-semibold">{l.name}</span><span className="text-xs text-muted-foreground">{l.code} · taken {l.date}{l.terms ? ` · ${l.terms}` : ""}</span>
-            {!l.active && <Pill tone="gray">Closed</Pill>}
-          </div>
-          <div className="grid gap-3 p-4 sm:grid-cols-3 lg:grid-cols-6">
-            <Stat label="Loan amount" value={bdt(l.principal)} />
-            <Stat label="Received in books" value={bdt(l.received)} />
-            <Stat label="Repaid" value={bdt(l.repaid)} tone="green" />
-            <Stat label="Still owed" value={bdt(l.owed)} tone="orange" />
-            <Stat label="Spent (tagged)" value={bdt(l.spent)} tone="blue" />
-            <Stat label="Not accounted for" value={bdt(l.unaccounted)} tone={l.unaccounted > 0 ? "red" : "green"} hint="Received − spending tagged to this loan" />
-          </div>
-          <div className="grid gap-4 px-4 pb-4 lg:grid-cols-2">
-            <div>
-              <div className="mb-1 text-xs font-semibold text-muted-foreground">Where the loan money went</div>
-              {l.spending.length === 0 ? <div className="text-sm text-muted-foreground">Nothing tagged to this loan yet.</div> : (
-                <table className="w-full text-sm"><tbody>{l.spending.map((s: any) => (
-                  <tr key={s.name} className="border-b last:border-0"><td className="py-1">{s.name}</td><td className="py-1 text-right tabular-nums">{bdt(s.amount)}</td><td className="w-16 py-1 text-right text-xs text-muted-foreground">{l.received ? Math.round((s.amount / l.received) * 100) : 0}%</td></tr>
-                ))}</tbody></table>
-              )}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-xl border bg-card px-4 py-3" data-testid="loans-summary">
+        <div><div className="text-xs text-muted-foreground">Total still owed</div><div className="text-2xl font-bold tabular-nums text-tone-orange">{bdt(totalOwed)}</div></div>
+        <div className="text-sm text-muted-foreground">{open.length} loan{open.length === 1 ? "" : "s"} open: {open.map((l) => `${l.lender ?? l.name} ${bdt(l.owed)}`).join(" · ") || "none"}</div>
+      </div>
+      {d.map((l) => {
+        const due = l.borrowed + l.interest
+        const pct = due > 0 ? Math.min(100, Math.round((l.repaid / due) * 100)) : 0
+        const paidOff = l.owed <= 0
+        return (
+          <div key={l.id} className={cn("rounded-xl border bg-card", (paidOff || !l.active) && "opacity-80")} data-testid="loan-card">
+            <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+              <span className="font-semibold">{l.name}</span>
+              {!l.active ? <Pill tone="gray">Closed</Pill> : paidOff ? <Pill tone="green">Paid off</Pill> : <Pill tone="amber">{bdt(l.owed)} owed</Pill>}
+              <span className="text-xs text-muted-foreground">{l.code}{l.date ? ` · since ${l.date}` : ""}</span>
+              {l.terms && <div className="w-full text-xs text-muted-foreground">{l.terms}</div>}
             </div>
-            <div>
-              <div className="mb-1 text-xs font-semibold text-muted-foreground">Entries paid from this loan</div>
-              {l.entries.length === 0 ? <div className="text-sm text-muted-foreground">—</div> : (
-                <table className="w-full text-sm"><tbody>{l.entries.map((e: any) => (
-                  <tr key={e.id} onClick={() => onOpen(e.id)} className="cursor-pointer border-b last:border-0 hover:bg-accent/50"><td className="py-1 tabular-nums whitespace-nowrap">{e.date}</td><td className="py-1">{e.memo}</td><td className="py-1 text-right tabular-nums">{bdt(e.amount)}</td></tr>
-                ))}</tbody></table>
-              )}
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+              <Stat label="Borrowed" value={bdt(l.borrowed)} hint={l.principal && l.principal !== l.borrowed ? `Loan amount ${bdt(l.principal)}` : undefined} />
+              <Stat label="Interest charged" value={bdt(l.interest)} tone={l.interest ? "red" : undefined} />
+              <Stat label="Repaid" value={bdt(l.repaid)} tone="green" />
+              <Stat label="Still owed" value={bdt(l.owed)} tone={paidOff ? "green" : "orange"} />
+            </div>
+            <div className="px-4 pb-3">
+              <div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>{pct}% paid back</span><span>{bdt(l.repaid)} of {bdt(due)}</span></div>
+              <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-tone-green" style={{ width: `${pct}%`, backgroundColor: "#16a34a" }} /></div>
+            </div>
+            <div className="grid gap-4 px-4 pb-4 lg:grid-cols-2">
+              <details open={!paidOff} className="min-w-0">
+                <summary className="mb-1 cursor-pointer text-xs font-semibold text-muted-foreground">Loan history ({l.history.length})</summary>
+                {l.history.length === 0 ? <div className="text-sm text-muted-foreground">—</div> : (
+                  <table className="w-full text-sm"><tbody>{l.history.map((e: any, i: number) => (
+                    <tr key={`${e.id}-${i}`} onClick={() => onOpen(e.id)} className="cursor-pointer border-b last:border-0 hover:bg-accent/50">
+                      <td className="py-1 pr-2 tabular-nums whitespace-nowrap">{e.date}</td>
+                      <td className="py-1 pr-2"><span className={cn("mr-1 text-xs font-medium", KIND[e.kind as keyof typeof KIND].cls)}>{KIND[e.kind as keyof typeof KIND].label}</span><span className="text-muted-foreground">{e.memo}</span></td>
+                      <td className={cn("py-1 text-right tabular-nums whitespace-nowrap", KIND[e.kind as keyof typeof KIND].cls)}>{KIND[e.kind as keyof typeof KIND].sign}{bdt(e.amount)}</td>
+                    </tr>
+                  ))}</tbody></table>
+                )}
+              </details>
+              <div className="min-w-0">
+                <div className="mb-1 text-xs font-semibold text-muted-foreground">Where the loan money went</div>
+                {l.spending.length === 0 ? (
+                  <div className="text-sm text-muted-foreground">Not tagged yet. When paying with loan money, pick this loan in “Paid from loan” on the Money out form to see where it went.</div>
+                ) : (
+                  <>
+                    <div className="mb-2 flex gap-4 text-sm"><span>Spent (tagged): <b className="tabular-nums">{bdt(l.spent)}</b></span><span>Not accounted for: <b className={cn("tabular-nums", l.unaccounted > 0 ? "text-tone-red" : "text-tone-green")}>{bdt(l.unaccounted)}</b></span></div>
+                    <table className="w-full text-sm"><tbody>{l.spending.map((s: any) => (
+                      <tr key={s.name} className="border-b last:border-0"><td className="py-1">{s.name}</td><td className="py-1 text-right tabular-nums">{bdt(s.amount)}</td><td className="w-16 py-1 text-right text-xs text-muted-foreground">{l.borrowed ? Math.round((s.amount / l.borrowed) * 100) : 0}%</td></tr>
+                    ))}</tbody></table>
+                    {l.entries.length > 0 && (
+                      <details className="mt-2"><summary className="cursor-pointer text-xs text-muted-foreground">Entries paid from this loan ({l.entries.length})</summary>
+                        <table className="w-full text-sm"><tbody>{l.entries.map((e: any) => (
+                          <tr key={e.id} onClick={() => onOpen(e.id)} className="cursor-pointer border-b last:border-0 hover:bg-accent/50"><td className="py-1 tabular-nums whitespace-nowrap">{e.date}</td><td className="py-1">{e.memo}</td><td className="py-1 text-right tabular-nums">{bdt(e.amount)}</td></tr>
+                        ))}</tbody></table>
+                      </details>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
