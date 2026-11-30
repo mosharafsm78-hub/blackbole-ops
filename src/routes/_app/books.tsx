@@ -198,6 +198,7 @@ function Overview({ from, to, onPending }: { from: string; to: string; onPending
         <Kpi label={net >= 0 ? "Left from sales" : "Short from sales"} value={short(Math.abs(net))} sub={net >= 0 ? "Sales minus business spending" : "Spending was more than sales"} tone={net >= 0 ? "green" : "red"} />
       </div>
       <div className="flex flex-wrap gap-2 text-sm">
+        {d.suspense > 0 && <Chip label="Unexplained bank difference (all of 2026, under investigation)" value={short(d.suspense)} tone="amber" />}
         <Chip label="Loans still owed" value={short(d.loansOwed)} tone="orange" />
         <Chip label="New loans in period" value={short(t.loanIn ?? 0)} tone="orange" />
         <Chip label="Loans repaid in period" value={short(t.loanOut ?? 0)} tone="orange" />

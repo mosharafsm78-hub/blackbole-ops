@@ -715,6 +715,8 @@ export const insights = query({
       const cashNet = cash.reduce((x, l) => x + l.debit - l.credit, 0)
       if (!cashNet) continue
       const other = ls.filter((l) => !cashIds.has(l.accountId))
+      // Bank-reconciliation entries (difference built up over many months) are not this period's spending
+      if (other.some((l) => { const c = accs.get(l.accountId)?.code; return c === "1990" || c === "6990" })) continue
       const effects = other.map((l) => ({ l, e: l.credit - l.debit }))
       const sumE = effects.reduce((x, o) => x + o.e, 0)
       let left = cashNet
@@ -740,6 +742,7 @@ export const insights = query({
     }
     const all = await sums(ctx)
     const bankNow = [...cashIds].reduce((x, id) => { const b = all.get(id); return x + (b ? b.dr - b.cr : 0) }, 0)
+    const suspense = [...accs.values()].filter((a) => a.code === "1990" || a.code === "6990").reduce((x, a) => { const b = all.get(a._id); return x + (b ? b.dr - b.cr : 0) }, 0)
     const loansOwed = [...accs.values()].filter((a) => a.kind === "loan").reduce((x, a) => { const b = all.get(a._id); return x + (b ? b.cr - b.dr : 0) }, 0)
     const pending = await ctx.db.query("journals").withIndex("by_status_date", (q) => q.eq("status", "pending")).collect()
     const top: Record<string, { code: string; name: string; amount: number }[]> = {}
@@ -748,7 +751,7 @@ export const insights = query({
     return {
       empty: false as const,
       months: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, v]) => ({ month, ...v })),
-      totals, top, bankNow, loansOwed,
+      totals, top, bankNow, loansOwed, suspense,
       pending: { count: pending.length, amount: pending.reduce((x, j) => x + j.total, 0) },
       lockedUntil: await lockedUntil(ctx),
     }
