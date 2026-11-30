@@ -571,6 +571,9 @@ function CashFlow({ from, to }: { from: string; to: string }) {
           {block("Operating activities", d.operating)}
           {block("Investing activities", d.investing)}
           {block("Financing activities", d.financing)}
+          {d.recon !== 0 && (
+            <tr className="border-b" data-testid="cf-recon"><td className="px-4 py-2"><div className="font-semibold">Bank matching — money with no record</div><div className="text-xs text-muted-foreground">Gap between the records and the real bank balance, built up over the whole year and booked on the day the bank was matched. Not this period's spending; under investigation.</div></td><td className={cn("px-4 py-2 text-right tabular-nums align-top", d.recon < 0 && "text-tone-red")} colSpan={2}>{bdt(d.recon)}</td></tr>
+          )}
           <tr className="border-b font-semibold"><td className="px-4 py-2">Net change in cash</td><td className={cn("px-4 py-2 text-right tabular-nums", d.net < 0 && "text-tone-red")} colSpan={2}>{bdt(d.net)}</td></tr>
           <tr className="bg-muted/40 font-bold"><td className="px-4 py-3">Closing cash & bank</td><td className="px-4 py-3 text-right tabular-nums" colSpan={2}>{bdt(d.closing)}</td></tr>
         </tbody>

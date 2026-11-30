@@ -569,12 +569,17 @@ export const cashFlow = query({
     type Bucket = { id: string; code: string; name: string; inflow: number; outflow: number }
     const sections: Record<CfSection, Map<string, Bucket>> = { operating: new Map(), investing: new Map(), financing: new Map() }
     let net = 0
+    // Bank-matching entries (1990 / 6990) cover money that left the bank with no record at any time in the year.
+    // They are booked on the day the bank was matched, so they are kept out of the period's activities and shown apart.
+    const isRecon = (code?: string) => code === "1990" || code === "6990"
+    let recon = 0
     for (const ls of byJournal.values()) {
       const cash = ls.filter((l) => cashIds.has(l.accountId))
       if (!cash.length) continue
       const cashNet = cash.reduce((x, l) => x + l.debit - l.credit, 0)
       net += cashNet
       if (!cashNet) continue // a transfer between own accounts
+      if (ls.some((l) => !cashIds.has(l.accountId) && isRecon(accs.get(l.accountId)?.code))) { recon += cashNet; continue }
       const other = ls.filter((l) => !cashIds.has(l.accountId))
       const effects = other.map((l) => ({ l, e: l.credit - l.debit })) // cash effect of each counterpart line
       const sumE = effects.reduce((x, o) => x + o.e, 0)
@@ -598,7 +603,7 @@ export const cashFlow = query({
     const after = await sums(ctx, to)
     let closing = 0
     for (const id of cashIds) { const b = after.get(id); if (b) closing += b.dr - b.cr }
-    return { opening, operating: pack(sections.operating), investing: pack(sections.investing), financing: pack(sections.financing), net, closing, balanced: opening + net === closing }
+    return { opening, operating: pack(sections.operating), investing: pack(sections.investing), financing: pack(sections.financing), recon, net, closing, balanced: opening + net === closing }
   },
 })
 
@@ -648,7 +653,14 @@ export const loans = query({
     const byId = new Map(accs.map((a) => [a._id as string, a]))
     const out: any[] = []
     for (const loan of accs.filter((a) => a.kind === "loan")) {
-      const ls = await ctx.db.query("glLines").withIndex("by_account_date", (q) => q.eq("accountId", loan._id)).collect()
+      // A voided entry and its reversal cancel out: leave both out so "received" and "repaid" show only real money
+      const all = await ctx.db.query("glLines").withIndex("by_account_date", (q) => q.eq("accountId", loan._id)).collect()
+      const ls: typeof all = []
+      for (const l of all) {
+        const j = await ctx.db.get(l.journalId)
+        if (j && (j.status === "void" || j.reversalOf)) continue
+        ls.push(l)
+      }
       const received = ls.reduce((x, l) => x + l.credit, 0)
       const repaid = ls.reduce((x, l) => x + l.debit, 0)
       const tagged = (await ctx.db.query("journals").withIndex("by_loan", (q) => q.eq("loanId", loan._id)).collect()).filter((j) => j.status === "posted" || j.status === "void" || j.type === "reversal")
