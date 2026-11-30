@@ -1,4 +1,5 @@
 import { v, ConvexError } from "convex/values"
+import { postPathaoInvoice } from "./ledgerPathao"
 import { action, httpAction, internalAction, internalQuery, query, type ActionCtx } from "./_generated/server"
 import { internalMutation, mutation } from "./functions"
 import { internal } from "./_generated/api"
@@ -900,6 +901,7 @@ export const applyInvoice = internalMutation({
     const row = { ...inv, parcels: lines.length, matched, syncedAt: Date.now() }
     if (old) await ctx.db.patch(old._id, row)
     else await ctx.db.insert("pathaoInvoices", row)
+    await postPathaoInvoice(ctx, row) // paid payouts go straight into the accounts book
     return toPaid
   },
 })
