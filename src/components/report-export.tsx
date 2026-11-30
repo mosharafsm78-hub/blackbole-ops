@@ -111,14 +111,11 @@ export function useReportSheet(meta: ReportMeta) {
 export function ReportSheet({ sheet, children }: { sheet: ReturnType<typeof useReportSheet>; children: ReactNode }) {
   const { ref, exporting, meta } = sheet
   return (
-    <div ref={ref} className={cn(exporting && "bg-white p-8 text-foreground")} style={exporting ? { width: WIDTH } : undefined}>
+    <div ref={ref} className={cn(exporting && "bg-white p-8 text-foreground [&_.max-w-3xl]:max-w-none [&_.max-w-md]:max-w-none")} style={exporting ? { width: WIDTH } : undefined}>
       <div className={cn("mb-5 items-center justify-between gap-4 border-b-2 border-black pb-3", exporting ? "flex" : "hidden print:flex")}>
-        <div className="flex items-center gap-3">
-          <img src="/blackbole-logo.png" alt="" className="h-10 w-10 rounded-md object-contain" />
-          <div>
-            <div className="text-lg font-extrabold tracking-tight">BlackBole</div>
-            <div className="text-xs text-muted-foreground">Accounts book</div>
-          </div>
+        <div>
+          <img src="/blackbole-logo.png" alt="BlackBole" className="h-6 w-auto object-contain" />
+          <div className="mt-1 text-xs tracking-wide text-muted-foreground">Accounts book</div>
         </div>
         <div className="text-right">
           <div className="text-xl font-bold">{meta.title}</div>
