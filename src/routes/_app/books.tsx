@@ -4,7 +4,7 @@ import { useMemo, useState } from "react"
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
 import { useMutation, useQuery } from "convex/react"
 import { toast } from "sonner"
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, Check, FileText, Landmark, Lock, Paperclip, Plus, Printer, Trash2, X } from "lucide-react"
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, Check, FileText, Landmark, Lock, Paperclip, Plus, Trash2, X } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Guard, useMe } from "@/components/app-shell"
@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { dateTime, errMsg } from "@/lib/format"
+import { ReportSheet, useReportSheet } from "@/components/report-export"
 import { cn } from "@/lib/utils"
 import { ACC_TYPE_LABEL, BUCKETS, JOURNAL_TYPE_LABEL, bdt, bdToday, isCashKind, toPoisha, type AccType, type BucketKey } from "@/convex/ledgerRules"
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
@@ -68,6 +69,18 @@ function BooksPage() {
   const [entry, setEntry] = useState<{ kind: EntryKind; edit?: any } | null>(null)
   const [loanOpen, setLoanOpen] = useState(false)
   const [openJ, setOpenJ] = useState<Id<"journals"> | null>(null)
+  const me = useMe()
+  const nice = (d: string) => new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
+  const tabLabel = TABS.find((t) => t.k === tab)?.label ?? "Report"
+  const ledgerName = tab === "ledger" && acc ? (data?.accounts as Acc[] | undefined)?.find((a) => a._id === acc) : undefined
+  const reportTitle = ledgerName ? `Ledger — ${ledgerName.code} ${ledgerName.name}` : tabLabel
+  const isAsOf = tab === "trial" || tab === "bs"
+  const isPeriod = ["overview", "daybook", "ledger", "pl", "cf"].includes(tab)
+  const reportPeriod = isAsOf ? `As at ${nice(to)}` : isPeriod ? `${nice(from)} – ${nice(to)}` : `As at ${nice(today)}`
+  const sheet = useReportSheet({
+    title: reportTitle, period: reportPeriod, by: me.name,
+    fileBase: `BlackBole-${reportTitle.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${isAsOf ? to : isPeriod ? `${from}-to-${to}` : today}`,
+  })
 
   if (data === undefined) return <Loading />
   if (data === null) return <Empty title="No access" />
@@ -125,9 +138,12 @@ function BooksPage() {
               <Button size="sm" variant="outline" onClick={() => { setFrom(today.slice(0, 4) + "-01-01"); setTo(today) }}>This year</Button>
             </div>
           )}
-          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => window.print()}><Printer /> Print</Button>
+          <div className="ml-auto">{sheet.toolbar}</div>
         </div>
       )}
+      {!(periodTabs.includes(tab) || asOfTabs.includes(tab)) && tab !== "chart" && <div className="flex justify-end">{sheet.toolbar}</div>}
+
+      <ReportSheet sheet={sheet}>
 
       {tab === "overview" && <Overview from={from} to={to} onPending={() => navigate({ search: { tab: "daybook" } })} />}
       {tab === "daybook" && <DayBook from={from} to={to} onOpen={setOpenJ} />}
@@ -139,6 +155,7 @@ function BooksPage() {
       {tab === "loans" && <Loans onOpen={setOpenJ} canEnter={can.enter} onNew={() => setLoanOpen(true)} />}
       {tab === "chart" && <Chart accounts={accounts} canAdmin={can.admin} lockedUntil={data.lockedUntil} onPick={(id) => navigate({ search: { tab: "ledger", acc: id } })} />}
       {tab === "audit" && <AuditLog onOpen={setOpenJ} />}
+      </ReportSheet>
 
       {entry && <EntryDialog kind={entry.kind} edit={entry.edit} accounts={accounts} onClose={() => setEntry(null)} />}
       {loanOpen && <LoanDialog accounts={accounts} onClose={() => setLoanOpen(false)} />}
