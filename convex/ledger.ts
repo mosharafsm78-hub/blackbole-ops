@@ -13,7 +13,8 @@ import type { Doc, Id } from "./_generated/dataModel"
 import { currentStaff, nextCounter, requirePerm } from "./lib"
 import { hasPerm } from "./rules"
 import {
-  LOAN_PARENT_CODE, SEED_ACCOUNTS, bdToday, cfSectionOf, debitNormal, isCashKind, isDay,
+  BUCKETS, LOAN_PARENT_CODE, SEED_ACCOUNTS, bdToday, bucketOf, cfSectionOf, debitNormal, isCashKind, isDay,
+  type BucketKey,
   type AccType, type CfSection,
 } from "./ledgerRules"
 
@@ -687,5 +688,69 @@ export const auditLog = query({
     const s = await viewer(ctx)
     if (!s) return null
     return await ctx.db.query("glAudit").withIndex("by_at").order("desc").take(300)
+  },
+})
+
+/**
+ * At-a-glance money picture for a period: every cash movement allocated (like the cash-flow statement) to a plain
+ * bucket — sales, loans, stock, ads, salaries… — per month, with the biggest accounts inside each bucket.
+ */
+export const insights = query({
+  args: { from: v.string(), to: v.string() },
+  handler: async (ctx, { from, to }) => {
+    const s = await viewer(ctx)
+    if (!s) return null
+    const accs = new Map((await ctx.db.query("glAccounts").collect()).map((a) => [a._id as string, a]))
+    if (!accs.size) return { empty: true as const }
+    const cashIds = new Set([...accs.values()].filter((a) => isCashKind(a.kind)).map((a) => a._id as string))
+    const lines = await ctx.db.query("glLines").withIndex("by_date", (q) => q.gte("date", from).lte("date", to)).collect()
+    const byJournal = new Map<string, typeof lines>()
+    for (const l of lines) { const x = byJournal.get(l.journalId) ?? []; x.push(l); byJournal.set(l.journalId, x) }
+    const months = new Map<string, Record<string, number>>()
+    const totals: Record<string, number> = {}
+    const byAcc = new Map<string, { bucket: BucketKey; name: string; code: string; amount: number }>()
+    for (const ls of byJournal.values()) {
+      const cash = ls.filter((l) => cashIds.has(l.accountId))
+      if (!cash.length) continue
+      const cashNet = cash.reduce((x, l) => x + l.debit - l.credit, 0)
+      if (!cashNet) continue
+      const other = ls.filter((l) => !cashIds.has(l.accountId))
+      const effects = other.map((l) => ({ l, e: l.credit - l.debit }))
+      const sumE = effects.reduce((x, o) => x + o.e, 0)
+      let left = cashNet
+      const month = ls[0].date.slice(0, 7)
+      const m = months.get(month) ?? {}
+      effects.forEach((o, i) => {
+        const part = i === effects.length - 1 ? left : sumE ? Math.round((cashNet * o.e) / sumE) : 0
+        left -= part
+        if (!part) return
+        const a = accs.get(o.l.accountId)!
+        const b = bucketOf(a, part > 0)
+        const amt = Math.abs(part)
+        // money coming back into a spending bucket (e.g. a voided payment) nets against it
+        const signed = BUCKETS[b].dir === "in" ? (part > 0 ? amt : -amt) : (part < 0 ? amt : -amt)
+        m[b] = (m[b] ?? 0) + signed
+        totals[b] = (totals[b] ?? 0) + signed
+        const k = a._id as string
+        const x = byAcc.get(k) ?? { bucket: b, name: a.name, code: a.code, amount: 0 }
+        x.amount += signed
+        byAcc.set(k, x)
+      })
+      months.set(month, m)
+    }
+    const all = await sums(ctx)
+    const bankNow = [...cashIds].reduce((x, id) => { const b = all.get(id); return x + (b ? b.dr - b.cr : 0) }, 0)
+    const loansOwed = [...accs.values()].filter((a) => a.kind === "loan").reduce((x, a) => { const b = all.get(a._id); return x + (b ? b.cr - b.dr : 0) }, 0)
+    const pending = await ctx.db.query("journals").withIndex("by_status_date", (q) => q.eq("status", "pending")).collect()
+    const top: Record<string, { code: string; name: string; amount: number }[]> = {}
+    for (const x of byAcc.values()) (top[x.bucket] ??= []).push({ code: x.code, name: x.name, amount: x.amount })
+    for (const k of Object.keys(top)) top[k] = top[k].filter((r) => r.amount).sort((a, b) => b.amount - a.amount).slice(0, 6)
+    return {
+      empty: false as const,
+      months: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, v]) => ({ month, ...v })),
+      totals, top, bankNow, loansOwed,
+      pending: { count: pending.length, amount: pending.reduce((x, j) => x + j.total, 0) },
+      lockedUntil: await lockedUntil(ctx),
+    }
   },
 })

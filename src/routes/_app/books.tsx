@@ -15,7 +15,8 @@ import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { dateTime, errMsg } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { ACC_TYPE_LABEL, JOURNAL_TYPE_LABEL, bdt, bdToday, isCashKind, toPoisha, type AccType } from "@/convex/ledgerRules"
+import { ACC_TYPE_LABEL, BUCKETS, JOURNAL_TYPE_LABEL, bdt, bdToday, isCashKind, toPoisha, type AccType, type BucketKey } from "@/convex/ledgerRules"
+import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 const TABS = [
   { k: "overview", label: "Overview" },
@@ -62,7 +63,7 @@ function BooksPage() {
   const data = useQuery(api.ledger.accounts)
   const setup = useMutation(api.ledger.setup)
   const today = bdToday()
-  const [from, setFrom] = useState(monthStart(today))
+  const [from, setFrom] = useState(today.slice(0, 4) + "-01-01")
   const [to, setTo] = useState(today)
   const [entry, setEntry] = useState<{ kind: EntryKind; edit?: any } | null>(null)
   const [loanOpen, setLoanOpen] = useState(false)
@@ -92,7 +93,7 @@ function BooksPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Accounts book" sub="Double-entry books: every taka in and out. Debits always equal credits. Every entry is approved by someone other than the person who made it; posted entries are never edited — mistakes are voided with a reverse entry.">
+      <PageHeader title="Accounts book" sub="Every taka in and out, double-entry. A second person approves each entry; mistakes are voided, never edited.">
         {can.enter && (
           <div className="flex flex-wrap gap-2 no-print">
             <Button size="sm" onClick={() => setEntry({ kind: "receipt" })} data-testid="books-money-in"><ArrowDownLeft /> Money in</Button>
@@ -148,7 +149,166 @@ function BooksPage() {
 
 // ------------------------------------------------------------------ overview
 
+const ADVICE: Partial<Record<BucketKey, string>> = {
+  unrecorded: "Every taka that leaves the bank must have an entry. Match the bank statement with the books every week and ask the person who withdrew it.",
+  loanOut: "Repayments are eating cash that should buy stock and ads. Stop new informal loans, list every lender with a payoff date, and pay the costliest first.",
+  ads: "Ad spend is above the healthy share of sales. Cut ad sets with poor return and move budget to the best-selling products.",
+  stock: "Stock is taking too much of sales. Buy in smaller batches of proven sellers and clear slow stock before new purchases.",
+  people: "Salaries are high for current sales. Hold new hires until monthly sales grow, and link bonuses to sales targets.",
+  premises: "Rent and utilities are heavy for current sales. Check every outlet pays more than its rent and commission.",
+  running: "Small running costs add up. Review subscriptions, transport and office spending monthly.",
+  refunds: "Refunds are high. Check sizing and product quality issues behind returns.",
+  delivery: "Delivery and COD fees are high. Push prepaid orders and reduce returns.",
+  owner: "Personal spending is coming from business money. Pay yourself a fixed monthly amount instead.",
+  otherBiz: "Business money is funding other ventures. Keep those separate so BlackBole's cash isn't drained.",
+}
+const pct = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 10 : 0)
+
 function Overview({ from, to, onPending }: { from: string; to: string; onPending: () => void }) {
+  const d = useQuery(api.ledger.insights, { from, to })
+  const [showAccounts, setShowAccounts] = useState(false)
+  if (d === undefined) return <Loading />
+  if (!d || d.empty) return <Empty title="Nothing yet" />
+  const t = d.totals as Record<string, number>
+  const sales = t.sales ?? 0
+  const outKeys = (Object.keys(BUCKETS) as BucketKey[]).filter((k) => BUCKETS[k].dir === "out")
+  const spentBusiness = outKeys.filter((k) => k !== "loanOut" && k !== "assets").reduce((x, k) => x + (t[k] ?? 0), 0)
+  const totalOut = outKeys.reduce((x, k) => x + (t[k] ?? 0), 0)
+  const rows = outKeys.map((k) => ({ k, ...BUCKETS[k], amount: t[k] ?? 0, share: pct(t[k] ?? 0, sales) })).filter((r) => r.amount > 0).sort((a, b) => b.amount - a.amount)
+  const issues = rows
+    .filter((r) => r.max !== undefined && r.share > r.max)
+    .map((r) => ({ ...r, over: r.share - (r.max ?? 0) }))
+    .sort((a, b) => b.amount * (b.over + 1) - a.amount * (a.over + 1))
+  const fine = rows.filter((r) => r.max !== undefined && r.share <= (r.max ?? 0))
+  const chart = d.months.map((m: any) => ({
+    month: new Date(m.month + "-01T00:00:00Z").toLocaleString("en", { month: "short", timeZone: "UTC" }),
+    in: Math.round(((m.sales ?? 0) + (m.loanIn ?? 0) + (m.ownerIn ?? 0) + (m.otherIn ?? 0)) / 100),
+    sales: Math.round((m.sales ?? 0) / 100),
+    out: Math.round(outKeys.reduce((x, k) => x + (m[k] ?? 0), 0) / 100),
+  }))
+  const short = (p: number) => { const tk = p / 100; return Math.abs(tk) >= 100000 ? `৳${(tk / 100000).toFixed(tk >= 1000000 ? 1 : 2)} lakh` : bdt(p) }
+  const net = sales - spentBusiness
+  const max = Math.max(1, ...rows.map((r) => r.amount))
+  return (
+    <div className="space-y-4" data-testid="books-overview">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Kpi label="Money in bank now" value={short(d.bankNow)} sub="EBL + Prime + bKash + cash" tone="blue" />
+        <Kpi label="Sales collected" value={short(sales)} sub={`${from} → ${to}`} tone="green" />
+        <Kpi label="Spent on the business" value={short(spentBusiness)} sub={`${pct(spentBusiness, sales)}% of sales · excludes loan repayments`} tone="red" />
+        <Kpi label={net >= 0 ? "Left from sales" : "Short from sales"} value={short(Math.abs(net))} sub={net >= 0 ? "Sales minus business spending" : "Spending was more than sales"} tone={net >= 0 ? "green" : "red"} />
+      </div>
+      <div className="flex flex-wrap gap-2 text-sm">
+        <Chip label="Loans still owed" value={short(d.loansOwed)} tone="orange" />
+        <Chip label="New loans in period" value={short(t.loanIn ?? 0)} tone="orange" />
+        <Chip label="Loans repaid in period" value={short(t.loanOut ?? 0)} tone="orange" />
+        <button type="button" onClick={onPending}><Chip label="Waiting for approval" value={String(d.pending.count)} tone={d.pending.count ? "amber" : "gray"} /></button>
+        <Chip label="Books closed up to" value={d.lockedUntil ?? "Open"} tone="gray" />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-5">
+        <div className="rounded-xl border bg-card p-4 lg:col-span-3">
+          <div className="flex items-baseline justify-between">
+            <div className="font-semibold">Where the money went</div>
+            <div className="text-xs text-muted-foreground">% of sales · bar mark = healthy limit</div>
+          </div>
+          <div className="mt-3 space-y-2.5">
+            {rows.map((r) => {
+              const bad = r.max !== undefined && r.share > r.max
+              return (
+                <div key={r.k} title={r.hint}>
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} />
+                    <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                    <span className="tabular-nums font-medium">{short(r.amount)}</span>
+                    <span className={cn("w-24 text-right tabular-nums text-xs", bad ? "font-semibold text-tone-red" : "text-muted-foreground")}>
+                      {sales ? `${r.share}%` : "—"}{r.max !== undefined ? ` / ≤${r.max}%` : ""}
+                    </span>
+                  </div>
+                  <div className="relative mt-1 h-1.5 rounded-full bg-muted">
+                    <div className="h-1.5 rounded-full" style={{ width: `${(r.amount / max) * 100}%`, background: r.color }} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          <div className="mt-3 border-t pt-2 text-xs text-muted-foreground">Total money out {short(totalOut)} · Healthy limits are rules of thumb for a COD footwear brand on Meta ads.</div>
+        </div>
+
+        <div className="rounded-xl border bg-card p-4 lg:col-span-2">
+          <div className="font-semibold">What to fix first</div>
+          {issues.length === 0 ? <p className="mt-2 text-sm text-tone-green">Every cost is inside its healthy limit for this period.</p> : (
+            <ol className="mt-3 space-y-3">
+              {issues.slice(0, 5).map((r, i) => (
+                <li key={r.k} className="text-sm">
+                  <div className="flex items-baseline gap-2"><span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-tone-red-bg text-xs font-semibold text-tone-red">{i + 1}</span>
+                    <span className="font-medium">{r.label}: {r.share}% of sales</span><span className="ml-auto text-xs text-muted-foreground">limit {r.max}%</span></div>
+                  <p className="mt-0.5 pl-7 text-muted-foreground">{short(r.amount)} — about {short(Math.max(0, r.amount - (sales * (r.max ?? 0)) / 100))} above the limit. {ADVICE[r.k]}</p>
+                </li>
+              ))}
+            </ol>
+          )}
+          {fine.length > 0 && <p className="mt-3 border-t pt-2 text-xs text-muted-foreground">Within limits: {fine.map((r) => r.label).join(", ")}.</p>}
+        </div>
+      </div>
+
+      <div className="rounded-xl border bg-card p-4">
+        <div className="flex items-baseline justify-between"><div className="font-semibold">Money in vs money out, by month</div><div className="text-xs text-muted-foreground">৳ · money in includes loans</div></div>
+        <div className="mt-2 h-64">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={chart} margin={{ left: 8, right: 8, top: 8 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} />
+              <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={12} />
+              <YAxis tickLine={false} axisLine={false} fontSize={11} tickFormatter={(v) => (Math.abs(v) >= 100000 ? `${(v / 100000).toFixed(1)}L` : `${Math.round(v / 1000)}k`)} />
+              <Tooltip formatter={(v: any, n: any) => [`৳${Number(v).toLocaleString("en-IN")}`, n === "in" ? "Money in" : n === "out" ? "Money out" : "Sales"]} />
+              <Legend formatter={(n) => (n === "in" ? "Money in" : n === "out" ? "Money out" : "Sales only")} />
+              <Bar dataKey="in" fill="#16a34a" radius={[3, 3, 0, 0]} />
+              <Bar dataKey="out" fill="#dc2626" radius={[3, 3, 0, 0]} />
+              <Line dataKey="sales" stroke="#2563eb" strokeWidth={2} dot={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      <div className="rounded-xl border bg-card p-4">
+        <div className="font-semibold">Biggest items inside each cost</div>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {rows.slice(0, 9).map((r) => (
+            <div key={r.k}>
+              <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"><span className="size-2 rounded-full" style={{ background: r.color }} />{r.label}</div>
+              <ul className="mt-1 space-y-0.5 text-sm">
+                {((d.top as any)[r.k] ?? []).map((x: any) => <li key={x.code + x.name} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{x.name}</span><span className="tabular-nums">{short(x.amount)}</span></li>)}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <Button size="sm" variant="outline" onClick={() => setShowAccounts((x) => !x)}>{showAccounts ? "Hide" : "Show"} bank accounts & details</Button>
+        {showAccounts && <div className="mt-3"><AccountsDetail from={from} to={to} onPending={onPending} /></div>}
+      </div>
+    </div>
+  )
+}
+
+function Kpi({ label, value, sub, tone }: { label: string; value: string; sub: string; tone: "blue" | "green" | "red" }) {
+  return (
+    <div className="rounded-xl border bg-card p-4">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={cn("mt-1 text-2xl font-semibold tabular-nums", tone === "blue" && "text-tone-blue", tone === "green" && "text-tone-green", tone === "red" && "text-tone-red")}>{value}</div>
+      <div className="mt-1 text-xs text-muted-foreground">{sub}</div>
+    </div>
+  )
+}
+function Chip({ label, value, tone }: { label: string; value: string; tone: "orange" | "amber" | "gray" }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1", tone === "orange" && "border-tone-orange/30", tone === "amber" && "border-tone-amber/40 bg-tone-amber-bg")}>
+      <span className="text-xs text-muted-foreground">{label}</span><span className="font-semibold tabular-nums">{value}</span>
+    </span>
+  )
+}
+
+function AccountsDetail({ from, to, onPending }: { from: string; to: string; onPending: () => void }) {
   const o = useQuery(api.ledger.overview, { from, to })
   if (o === undefined) return <Loading />
   if (!o || o.empty) return <Empty title="Nothing yet" />

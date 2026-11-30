@@ -122,3 +122,56 @@ export const JOURNAL_TYPE_LABEL: Record<string, string> = {
 /** Accounting dates are Bangladesh calendar days, "YYYY-MM-DD". */
 export const isDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d + "T00:00:00Z"))
 export const bdToday = (now = Date.now()) => new Date(now + 6 * 3600000).toISOString().slice(0, 10)
+
+// ---------------------------------------------------------------- money-flow buckets (at-a-glance dashboard)
+// Every cash movement is put in one plain-language bucket by the account on the other side of the entry.
+// "Healthy" ranges are rules of thumb for a Bangladeshi D2C footwear brand selling COD through Meta ads,
+// shown as % of sales collected in the same period. They are guides for decisions, not law.
+
+export type BucketKey =
+  | "sales" | "loanIn" | "ownerIn" | "otherIn"
+  | "stock" | "delivery" | "ads" | "people" | "premises" | "running" | "refunds"
+  | "loanOut" | "owner" | "otherBiz" | "assets" | "unrecorded"
+
+export const BUCKETS: Record<BucketKey, { label: string; dir: "in" | "out"; color: string; max?: number; hint: string }> = {
+  sales: { label: "Sales collected", dir: "in", color: "#16a34a", hint: "Pathao COD, SSLCommerz, bKash, outlets" },
+  loanIn: { label: "Loans taken", dir: "in", color: "#f59e0b", hint: "Borrowed money — must be repaid" },
+  ownerIn: { label: "Owner money in", dir: "in", color: "#0ea5e9", hint: "Capital put in by owners" },
+  otherIn: { label: "Other money in", dir: "in", color: "#94a3b8", hint: "Anything else" },
+  stock: { label: "Products & stock", dir: "out", color: "#2563eb", max: 45, hint: "Purchases, production, freight, packaging" },
+  delivery: { label: "Delivery & COD fees", dir: "out", color: "#06b6d4", max: 8, hint: "Courier and payment charges" },
+  ads: { label: "Ads & marketing", dir: "out", color: "#8b5cf6", max: 20, hint: "Meta ads (Card-7720), influencers, shoots" },
+  people: { label: "Salaries & people", dir: "out", color: "#ec4899", max: 12, hint: "Salaries, bonuses, commissions" },
+  premises: { label: "Rent & utilities", dir: "out", color: "#f97316", max: 7, hint: "Office, warehouse, outlet rent, power, internet" },
+  running: { label: "Office & running costs", dir: "out", color: "#64748b", max: 5, hint: "Software, transport, supplies, repairs, bank fees" },
+  refunds: { label: "Customer refunds", dir: "out", color: "#eab308", max: 2, hint: "Money returned to customers" },
+  loanOut: { label: "Loan repayments & interest", dir: "out", color: "#dc2626", max: 10, hint: "Paying back lenders" },
+  owner: { label: "Owner / personal", dir: "out", color: "#a855f7", max: 3, hint: "Family & personal spending from business money" },
+  otherBiz: { label: "Other businesses (Amazon etc.)", dir: "out", color: "#14b8a6", max: 2, hint: "Business money used for other ventures" },
+  assets: { label: "Deposits & equipment", dir: "out", color: "#0f766e", hint: "Rent advances, FDR, computers — still owned" },
+  unrecorded: { label: "Unrecorded (no WhatsApp entry)", dir: "out", color: "#111827", max: 0, hint: "Left the bank with no record — must be explained" },
+}
+
+/** Which bucket an account's cash movement belongs to. `inflow` = money came in. */
+export function bucketOf(a: { code: string; type: string; kind?: string }, inflow: boolean): BucketKey {
+  const c = a.code
+  if (inflow) {
+    if (a.type === "income") return "sales"
+    if (a.kind === "loan") return "loanIn"
+    if (a.type === "equity") return "ownerIn"
+    return "otherIn"
+  }
+  if (c === "6990") return "unrecorded"
+  if (a.kind === "loan" || c === "6420") return "loanOut"
+  if (c === "3020") return "owner"
+  if (c === "1600") return "otherBiz"
+  if (["5010", "5040", "5050", "1200", "1300", "2010"].includes(c)) return "stock"
+  if (["5020", "5030"].includes(c)) return "delivery"
+  if (["6010", "6020"].includes(c)) return "ads"
+  if (["6110", "6120", "2020"].includes(c)) return "people"
+  if (["6210", "6220"].includes(c)) return "premises"
+  if (c === "6510") return "refunds"
+  if (a.type === "asset") return "assets"
+  if (a.type === "equity") return "owner"
+  return "running"
+}

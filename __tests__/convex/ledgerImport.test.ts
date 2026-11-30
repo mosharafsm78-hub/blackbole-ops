@@ -28,6 +28,13 @@ describe("records import", () => {
     expect(accs.find((a) => a.code === "1022")!.balance).toBe(1000000)
     const [loan] = (await admin.query(api.ledger.loans, {}))!
     expect(loan.owed).toBe(5000000)
+    const ins = (await admin.query(api.ledger.insights, { from: "2026-01-01", to: "2026-12-31" }))!
+    if (ins.empty) throw new Error("empty")
+    expect(ins.totals.sales).toBe(1300000)
+    expect(ins.totals.ads).toBe(1500000)
+    expect(ins.totals.loanIn).toBe(7000000)
+    expect(ins.totals.loanOut).toBe(2000000)
+    expect(ins.bankNow).toBe(6422000 + 7000000 + 1300000 - 1500000 - 2000000)
     await expect(admin.mutation(api.ledgerImport.importRecords, { rows: [r("x", "2026-01-01", "payment", "1021", "1021", 1)], source: "WhatsApp" })).rejects.toThrow(/Bad row/)
   })
 })
