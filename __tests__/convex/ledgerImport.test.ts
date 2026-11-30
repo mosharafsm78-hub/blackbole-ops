@@ -37,4 +37,35 @@ describe("records import", () => {
     expect(ins.bankNow).toBe(6422000 + 7000000 + 1300000 - 1500000 - 2000000)
     await expect(admin.mutation(api.ledgerImport.importRecords, { rows: [r("x", "2026-01-01", "payment", "1021", "1021", 1)], source: "WhatsApp" })).rejects.toThrow(/Bad row/)
   })
+
+  it("a voided entry and its reversal drop out of the period figures; money back from a cost nets against it", async () => {
+    const t = convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
+    const userId = await t.run((ctx) => ctx.db.insert("users", { email: "emon@blackbole.com" }))
+    const admin = t.withIdentity({ subject: `${userId}|s1` })
+    await admin.mutation(api.team.claim, { name: "Emon" })
+    await admin.mutation(api.ledgerImport.importRecords, { source: "WhatsApp", rows: [
+      r("a", "2026-11-01", "opening", "1021", "3900", 10000000),
+      r("ads-wrong", "2026-11-02", "payment", "6010", "1021", 772000),
+      r("ads-right", "2026-11-02", "payment", "6010", "1021", 1500000),
+      r("loan-wrong", "2026-11-03", "receipt", "1021", "LOAN:Alamin vai", 10000000),
+      r("ads-back", "2026-11-04", "receipt", "1021", "6010", 500000),
+    ] })
+    const js = (await admin.query(api.ledger.journals, { from: "2026-11-01", to: "2026-11-30" }))!
+    const rows = (js as any).rows ?? js
+    for (const k of ["ads-wrong", "loan-wrong"]) {
+      const j = rows.find((x: any) => x.memo === k)
+      await admin.mutation(api.ledger.voidEntry, { id: j._id, reason: "wrong" })
+    }
+    const ins = (await admin.query(api.ledger.insights, { from: "2026-11-01", to: "2026-11-30" }))!
+    if (ins.empty) throw new Error("empty")
+    expect(ins.totals.ads).toBe(1000000)
+    expect(ins.totals.loanIn ?? 0).toBe(0)
+    expect(ins.totals.loanOut ?? 0).toBe(0)
+    expect(ins.totals.otherIn ?? 0).toBe(0)
+    const cf = (await admin.query(api.ledger.cashFlow, { from: "2026-11-01", to: "2026-11-30" }))!
+    expect(cf.balanced).toBe(true)
+    expect(cf.financing.rows.some((x: any) => x.name.startsWith("Loan"))).toBe(false)
+    const [loan] = (await admin.query(api.ledger.loans, {}))!
+    expect(loan.received).toBe(0)
+  })
 })

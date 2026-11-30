@@ -563,7 +563,7 @@ export const cashFlow = query({
     const before = await sums(ctx, prevDay(from))
     let opening = 0
     for (const id of cashIds) { const b = before.get(id); if (b) opening += b.dr - b.cr }
-    const lines = await ctx.db.query("glLines").withIndex("by_date", (q) => q.gte("date", from).lte("date", to)).collect()
+    const lines = await periodLines(ctx, from, to)
     const byJournal = new Map<string, typeof lines>()
     for (const l of lines) { const x = byJournal.get(l.journalId) ?? []; x.push(l); byJournal.set(l.journalId, x) }
     type Bucket = { id: string; code: string; name: string; inflow: number; outflow: number }
@@ -607,6 +607,22 @@ export const cashFlow = query({
   },
 })
 
+/**
+ * Lines dated inside [from, to], leaving out a voided entry together with its reversal when both fall in the range:
+ * the pair cancels to zero, and counting both would show the same money going out and coming back in.
+ */
+async function periodLines(ctx: QueryCtx, from: string, to: string) {
+  const lines = await ctx.db.query("glLines").withIndex("by_date", (q) => q.gte("date", from).lte("date", to)).collect()
+  const ids = new Set(lines.map((l) => l.journalId as string))
+  const drop = new Set<string>()
+  for (const id of ids) {
+    const j = await ctx.db.get(id as Id<"journals">)
+    if (!j) continue
+    if (j.status === "void" && j.reversedBy && ids.has(j.reversedBy)) { drop.add(id); drop.add(j.reversedBy) }
+  }
+  return drop.size ? lines.filter((l) => !drop.has(l.journalId)) : lines
+}
+
 function prevDay(d: string) {
   const t = Date.parse(d + "T00:00:00Z") - 86400000
   return new Date(t).toISOString().slice(0, 10)
@@ -624,7 +640,7 @@ export const overview = query({
     const cash = accs.filter((a) => isCashKind(a.kind)).map((a) => { const b = all.get(a._id) ?? { dr: 0, cr: 0 }; return { id: a._id, code: a.code, name: a.name, kind: a.kind, bankName: a.bankName, accountNo: a.accountNo, active: a.active, balance: b.dr - b.cr } })
     // Money in / out per entry (net of the entry's cash lines), so a transfer between own accounts counts as neither
     const cashIds = new Set(cash.map((c) => c.id as string))
-    const lines = await ctx.db.query("glLines").withIndex("by_date", (q) => q.gte("date", from).lte("date", to)).collect()
+    const lines = await periodLines(ctx, from, to)
     const net = new Map<string, number>()
     for (const l of lines) if (cashIds.has(l.accountId)) net.set(l.journalId, (net.get(l.journalId) ?? 0) + l.debit - l.credit)
     let cashIn = 0, cashOut = 0
@@ -725,7 +741,7 @@ export const insights = query({
     const accs = new Map((await ctx.db.query("glAccounts").collect()).map((a) => [a._id as string, a]))
     if (!accs.size) return { empty: true as const }
     const cashIds = new Set([...accs.values()].filter((a) => isCashKind(a.kind)).map((a) => a._id as string))
-    const lines = await ctx.db.query("glLines").withIndex("by_date", (q) => q.gte("date", from).lte("date", to)).collect()
+    const lines = await periodLines(ctx, from, to)
     const byJournal = new Map<string, typeof lines>()
     for (const l of lines) { const x = byJournal.get(l.journalId) ?? []; x.push(l); byJournal.set(l.journalId, x) }
     const months = new Map<string, Record<string, number>>()
@@ -749,7 +765,8 @@ export const insights = query({
         left -= part
         if (!part) return
         const a = accs.get(o.l.accountId)!
-        const b = bucketOf(a, part > 0)
+        // money coming back from a spending account (refund, correction) nets against that spending bucket
+        const b = bucketOf(a, part > 0 && a.type !== "expense")
         const amt = Math.abs(part)
         // money coming back into a spending bucket (e.g. a voided payment) nets against it
         const signed = BUCKETS[b].dir === "in" ? (part > 0 ? amt : -amt) : (part < 0 ? amt : -amt)
