@@ -173,7 +173,8 @@ export const claimDirty = internalMutation({
 export const targets = internalQuery({
   args: { variantIds: v.optional(v.array(v.id("variants"))) },
   handler: async (ctx, { variantIds }) => {
-    const locs = (await ctx.db.query("locations").collect()).filter((l) => l.shopifyLocationId)
+    // outlets and exchange warehouses (no courier) are never sold online: their pairs stay off the website
+    const locs = (await ctx.db.query("locations").collect()).filter((l) => l.shopifyLocationId && !l.noCourier)
     const shopLocOf = new Map(locs.map((l) => [l._id as string, l.shopifyLocationId!]))
     const held = new Map<string, number>() // variantId|shopLoc -> pairs in pending/on hold orders
     for (const st of HELD) {
