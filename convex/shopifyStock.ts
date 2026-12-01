@@ -527,7 +527,12 @@ async function reconcileAll(ctx: any): Promise<{ pushed: number; missing: number
       total += rows.length
       await itemIds(ctx, rows)
       notes.push(...(await ensureProducts(ctx, rows)))
-      n += await setQuantities(ctx, rows)
+      // one stale Shopify item must not stop the whole push: skip it, forget its id so the next sync finds it by SKU
+      const fails: { sku: string; variantId?: string; msg: string }[] = []
+      n += await setQuantities(ctx, rows, "correction", fails)
+      const stale = [...new Set(fails.filter((f) => f.variantId).map((f) => f.variantId as string))]
+      if (stale.length) { await ctx.runMutation(internal.shopifyStock.forgetItemIds, { variantIds: stale as any }); await ctx.runMutation(internal.shopifyStock.requeue, { ids: stale as any }) }
+      if (fails.length) notes.push(`Skipped: ${fails.map((f) => f.sku).join(", ")}`.slice(0, 300))
     }
     if (pg.done) break
     cursor = pg.cursor
