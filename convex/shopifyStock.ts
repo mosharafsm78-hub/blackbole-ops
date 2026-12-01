@@ -508,11 +508,31 @@ export const preview = action({
  *  Shopify that has stock in Ops but was never created there — the gap that let a backlog of products quietly
  *  drift out of sync (never pushed once, or missed before "Live stock → Shopify" was switched on) and just sit
  *  that way forever, since nothing else ever re-checked them. */
+/** One page of variant ids (the full push goes in pages so no single read is too big). */
+export const variantIdPage = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { cursor }) => {
+    const r = await ctx.db.query("variants").paginate({ cursor, numItems: 150 })
+    return { ids: r.page.map((x) => x._id), cursor: r.continueCursor, done: r.isDone }
+  },
+})
+
 async function reconcileAll(ctx: any): Promise<{ pushed: number; missing: number; notes: string[] }> {
-  const rows = await ctx.runQuery(internal.shopifyStock.targets, {})
-  await itemIds(ctx, rows)
-  const notes = await ensureProducts(ctx, rows)
-  const n = await setQuantities(ctx, rows)
+  let cursor: string | null = null, n = 0, total = 0
+  const notes: string[] = []
+  for (;;) {
+    const pg: any = await ctx.runQuery(internal.shopifyStock.variantIdPage, { cursor })
+    if (pg.ids.length) {
+      const rows = await ctx.runQuery(internal.shopifyStock.targets, { variantIds: pg.ids })
+      total += rows.length
+      await itemIds(ctx, rows)
+      notes.push(...(await ensureProducts(ctx, rows)))
+      n += await setQuantities(ctx, rows)
+    }
+    if (pg.done) break
+    cursor = pg.cursor
+  }
+  const rows = { length: total }
   await ctx.runMutation(internal.shopifyStock.putToken, { error: notes.length ? `${new Date().toISOString()} ${notes.join(" | ")}`.slice(0, 900) : null })
   await ctx.runMutation(internal.shopifyStock.putLast, { at: Date.now(), count: n })
   return { pushed: n, missing: rows.length - n, notes }
