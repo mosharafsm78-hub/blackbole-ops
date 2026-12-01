@@ -299,12 +299,12 @@ export function buildSpec(r: Raw, taken?: Set<string>, markup = MARKUP): Spec {
     `<li><strong>Colours:</strong> ${esc(colours.map((c) => c.name).join(", "))}</li>`,
     `<li><strong>Sizes:</strong> ${sizeText}</li>`,
   ].filter(Boolean).join("")
-  const descriptionHtml = `<p>${esc(intro)}</p><ul>${li}</ul><p><strong>Pre-order.</strong> Book your pair today by paying only the delivery charge (Tk 90 inside Dhaka, Tk 130 outside Dhaka). It reaches you in 15 to 20 days, and you pay the price on delivery.</p>`
+  const descriptionHtml = `<p>${esc(intro)}</p><ul>${li}</ul><p><strong>Pre-order.</strong> Order your pair today with cash on delivery, no advance needed. It reaches you in 15 to 20 days, and you pay the rider when it arrives.</p>`
   return {
     alibabaId: id, title: t, handle: slug(t), type: meta.type, boot: !!meta.boot, usd, price: priceOf(usd, markup), cost: costOf(usd), abbr, colours, sizes, images,
     descriptionHtml,
     seoTitle: `${t} for Men – Pre-Order | BlackBole`,
-    seoDescription: `${t.replace(/^(\w)/, (c) => c)} in ${colourText}, ${sizeText}. Pre-order: book with just the delivery charge, pay the price on delivery in 15–20 days.`,
+    seoDescription: `${t.replace(/^(\w)/, (c) => c)} in ${colourText}, ${sizeText}. Pre-order with cash on delivery, no advance. Arrives in 15–20 days.`,
   }
 }
 
@@ -406,10 +406,10 @@ export const run = action({
         // already on Shopify: only make sure Ops has it (sizes already in Ops are left alone)
         const n = prev.products.nodes[0]
         // bring the price in line (e.g. after a markup change): full price is the crossed-out compare-at price
-        const vs = await shopifyGql(ctx, `query($id: ID!) { product(id: $id) { variants(first: 250) { nodes { id compareAtPrice } } } }`, { id: n.id })
-        const stale = vs.product.variants.nodes.filter((x: any) => Number(x.compareAtPrice) !== s.price)
+        const vs = await shopifyGql(ctx, `query($id: ID!) { product(id: $id) { variants(first: 250) { nodes { id price compareAtPrice } } } }`, { id: n.id })
+        const stale = vs.product.variants.nodes.filter((x: any) => Number(x.price) !== s.price || x.compareAtPrice)
         if (stale.length) {
-          const up = await shopifyGql(ctx, `mutation($pid: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $pid, variants: $v) { userErrors { message } } }`, { pid: n.id, v: stale.map((x: any) => ({ id: x.id, compareAtPrice: String(s.price) })) })
+          const up = await shopifyGql(ctx, `mutation($pid: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $pid, variants: $v) { userErrors { message } } }`, { pid: n.id, v: stale.map((x: any) => ({ id: x.id, price: String(s.price), compareAtPrice: null })) })
           if (up.productVariantsBulkUpdate.userErrors.length) skipped.push({ id: r.id, why: `price: ${up.productVariantsBulkUpdate.userErrors[0].message}` })
         }
         await ctx.runMutation(internal.chinaImport.setOpsPrice, { skus: opsArgs(n.handle).variants.map((x) => x.sku), price: s.price })
@@ -425,7 +425,7 @@ export const run = action({
       }
       const variants = s.colours.flatMap((c) => s.sizes.map((size) => ({
         optionValues: [{ optionName: "Color", name: c.name }, { optionName: "Size", name: size }],
-        sku: sku(c, size), price: String(BOOKING), compareAtPrice: String(s.price), inventoryPolicy: "CONTINUE",
+        sku: sku(c, size), price: String(s.price), compareAtPrice: null, // since 1 Dec 2026 pre-orders are full cash on delivery: the Shopify price is the real price inventoryPolicy: "CONTINUE",
         inventoryItem: { tracked: false, cost: String(s.cost) },
         ...(c.img ? { file: { originalSource: c.img, contentType: "IMAGE", alt: `${s.title} in ${c.name.toLowerCase()}` } } : {}),
       })))

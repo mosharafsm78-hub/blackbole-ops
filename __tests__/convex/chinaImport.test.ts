@@ -29,7 +29,7 @@ describe("china import", () => {
     expect(s.title).toBe("Slip-On Work Sneaker")
     expect(s.images).toEqual(["a.jpg", "b.jpg", "c.jpg"])
     expect(s.colours.map((c) => c.code)).toEqual(["BK", "GR"])
-    expect(s.descriptionHtml).toContain("only the delivery charge (Tk 90 inside Dhaka, Tk 130 outside Dhaka)")
+    expect(s.descriptionHtml).toContain("cash on delivery, no advance needed")
   })
   it("skips products with no price", () => {
     expect(() => buildSpec({ id: 1602010135873, subject: "x", ladder: [], attrs: [], media: [], props: [] })).toThrow(/no price/)
