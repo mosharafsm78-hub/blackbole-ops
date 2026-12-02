@@ -333,6 +333,10 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
       const ids = g.variants.map((x: any) => x.id)
       const qrows = await ctx.runQuery(internal.shopifyStock.targets, { variantIds: ids })
       if (!qrows.some((r: any) => r.qty > 0)) continue // nothing in hand yet: no product on the website
+      // a size with no price AND no stock (e.g. a size that doesn't really exist) is simply left out; only a size
+      // that has stock but no price blocks the product
+      const stocked = new Set(qrows.filter((r: any) => r.qty > 0).map((r: any) => r.variantId))
+      g.variants = g.variants.filter((x: any) => x.price > 0 || stocked.has(x.id))
       const bad = g.variants.find((x: any) => !(x.price > 0))
       if (bad) { notes.push(`"${g.name}" is not in Shopify yet: set a selling price on ${bad.sku}`); continue }
       // which of its sizes are already in Shopify?
