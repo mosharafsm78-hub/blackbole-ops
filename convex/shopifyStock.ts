@@ -565,6 +565,46 @@ export const pushAll = action({
   },
 })
 
+/** Every 30 min: read what Shopify shows, compare with what Ops says it should be, and re-queue only the sizes that
+ *  differ (someone edited stock in Shopify by hand, a push failed, a webhook was missed). Fixes drift within minutes
+ *  instead of waiting for the nightly repair. Reads only; the normal flush does the writing. */
+export const driftRepair = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const conf = await ctx.runQuery(internal.shopifyStock.creds, {})
+    if (!conf.conf?.on) return
+    try {
+      const have = new Map<string, number>()
+      let after: string | null = null
+      for (let page = 0; page < 60; page++) {
+        const d: any = await gql(ctx, `query($after: String) { productVariants(first: 200, after: $after) { pageInfo { hasNextPage endCursor } nodes { sku inventoryItem { inventoryLevels(first: 5) { nodes { location { id } quantities(names: ["available"]) { quantity } } } } } } }`, { after })
+        for (const n of d.productVariants.nodes) {
+          if (!n.sku) continue
+          for (const l of n.inventoryItem.inventoryLevels.nodes) have.set(`${n.sku}|${l.location.id}`, l.quantities[0]?.quantity ?? 0)
+        }
+        if (!d.productVariants.pageInfo.hasNextPage) break
+        after = d.productVariants.pageInfo.endCursor
+      }
+      let cursor: string | null = null
+      const bad = new Set<string>()
+      for (;;) {
+        const pg: any = await ctx.runQuery(internal.shopifyStock.variantIdPage, { cursor })
+        if (pg.ids.length) {
+          const rows = await ctx.runQuery(internal.shopifyStock.targets, { variantIds: pg.ids })
+          for (const r of rows) { const h = have.get(`${r.sku}|${r.shopLoc}`); if (h !== undefined && h !== r.qty) bad.add(r.variantId) }
+        }
+        if (pg.done) break
+        cursor = pg.cursor
+      }
+      const list = [...bad].slice(0, 300)
+      if (list.length) {
+        await ctx.runMutation(internal.shopifyStock.requeue, { ids: list as any })
+        await ctx.scheduler.runAfter(2000, internal.shopifyStock.flush, {})
+      }
+    } catch { /* next run tries again */ }
+  },
+})
+
 /** Nightly: same full repair, run automatically so a product that fell out of sync (a one-off failed push, or
  *  one that never had a stock change since sync went on) doesn't just sit wrong until someone notices and
  *  clicks "Push all now" by hand. No-op if Shopify sync isn't configured/on. */

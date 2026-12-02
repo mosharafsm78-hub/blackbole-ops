@@ -115,6 +115,9 @@ crons.interval("website best sellers", { hours: 6 }, internal.website.salesTick,
 // 3:30 Asia/Dhaka (UTC+6) = 21:30 UTC — off-peak, well clear of the midnight BD rollover other crons use.
 crons.daily("shopify stock nightly repair", { hourUTC: 21, minuteUTC: 30 }, internal.shopifyStock.nightlyReconcile, {})
 
+// Every 30 min: compare Shopify's stock with Ops and re-queue any size that differs (hand edits in Shopify, failed pushes).
+crons.interval("shopify stock drift check", { minutes: 30 }, internal.shopifyStock.driftRepair, {})
+
 crons.interval("one-time email re-send", { minutes: 10 }, internal.abandonedEmail.resendOnce, {})
 
 export default crons
