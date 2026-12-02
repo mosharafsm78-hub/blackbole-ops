@@ -5293,5 +5293,49 @@
         "BB-SN-BBSFN-GREY-44"
       ]
     }
+  },
+  {
+    "id": "2026-12-02-mark-added-fake",
+    "fn": "stockCheck:markAddedFake",
+    "args": {
+      "items": [
+        {
+          "sku": "BB-SH-MMGH-BLACK-40",
+          "qty": 10
+        },
+        {
+          "sku": "BB-SH-MMGH-BLACK-41",
+          "qty": 10
+        },
+        {
+          "sku": "BB-SH-MMGH-BLACK-42",
+          "qty": 10
+        },
+        {
+          "sku": "BB-SH-MMGH-BLACK-43",
+          "qty": 10
+        },
+        {
+          "sku": "BB-SH-MMGH-BLACK-44",
+          "qty": 10
+        },
+        {
+          "sku": "BB-SH-MMGH-BLACK-45",
+          "qty": 10
+        },
+        {
+          "sku": "PO-APS-BK-44",
+          "qty": 10
+        },
+        {
+          "sku": "PO-APS-BL-44",
+          "qty": 10
+        },
+        {
+          "sku": "PO-APS-BK-39",
+          "qty": 10
+        }
+      ]
+    }
   }
 ]

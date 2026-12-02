@@ -197,6 +197,29 @@ export async function applyTestStock(ctx: MutationCtx, items: { variantId: Id<"v
   }
 }
 
+/** One-time fix: pairs that were added with a plain Inventory adjustment (so they showed as real) are marked as fake.
+ *  Only the fake part of each line goes up; counts and everything else stay as they were. */
+export const markAddedFake = internalMutation({
+  args: { items: v.array(v.object({ sku: v.string(), qty: v.number() })) },
+  handler: async (ctx, { items }) => {
+    const home = (await ctx.db.query("locations").collect()).find((l) => l.isDefault && l.active)
+    if (!home) return 0
+    let n = 0
+    for (const i of items) {
+      const vr = await ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", i.sku.toUpperCase())).first()
+      if (!vr) continue
+      const row = await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", vr._id).eq("locationId", home._id)).unique()
+      if (!row) continue
+      const virtual = Math.min(Math.max(0, row.available), (row.virtual ?? 0) + i.qty)
+      if (virtual === (row.virtual ?? 0)) continue
+      await ctx.db.patch(row._id, { virtual })
+      await ctx.db.insert("stockLogs", { variantId: vr._id, locationId: home._id, bucket: "virtual", change: virtual - (row.virtual ?? 0), reason: "Stock check", note: "Marked as fake stock (added 2 Dec by adjustment)", byName: "Claude", at: Date.now() })
+      n++
+    }
+    return n
+  },
+})
+
 export const addTestStock = mutation({
   args: { items: v.array(v.object({ variantId: v.id("variants"), locationId: v.id("locations"), qty: v.number() })) },
   handler: async (ctx, { items }) => {
