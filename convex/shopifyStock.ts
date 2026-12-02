@@ -185,6 +185,12 @@ export const targets = internalQuery({
         for (const i of o.items) if (i.variantId) held.set(`${i.variantId}|${sl}`, (held.get(`${i.variantId}|${sl}`) ?? 0) + i.qty)
       }
     }
+    // An exchange warehouse (not an outlet) that goes below zero means its orders took pairs that physically sit in
+    // the main warehouse: that shortfall must come off the website too, or the same pair is sold twice.
+    const allLocs = await ctx.db.query("locations").collect()
+    const exchangeIds = new Set(allLocs.filter((l) => l.noCourier && !l.isOutlet).map((l) => l._id as string))
+    const homeLoc = allLocs.find((l) => l.isDefault && l.shopifyLocationId && !l.noCourier) ?? locs[0]
+    const homeSl = homeLoc?.shopifyLocationId
     const variants = variantIds
       ? (await Promise.all(variantIds.map((id) => ctx.db.get(id)))).filter(Boolean) as any[]
       : await ctx.db.query("variants").collect()
@@ -195,6 +201,7 @@ export const targets = internalQuery({
       for (const r of await ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", vr._id)).collect()) {
         const sl = shopLocOf.get(r.locationId)
         if (sl) sums.set(sl, (sums.get(sl) ?? 0) + r.available)
+        else if (homeSl && r.available < 0 && exchangeIds.has(r.locationId as string)) sums.set(homeSl, (sums.get(homeSl) ?? 0) + r.available)
       }
       for (const [sl, n] of sums) out.push({ variantId: vr._id, sku: vr.sku, itemId: vr.shopifyItemId, shopLoc: sl, qty: Math.max(0, n - (held.get(`${vr._id}|${sl}`) ?? 0)) })
     }

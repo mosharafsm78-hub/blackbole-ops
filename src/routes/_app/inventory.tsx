@@ -238,6 +238,7 @@ function AdjustDialog({ target, locationId, onClose }: { target: { variantId: Id
   const [bucket, setBucket] = useState<"available" | "damaged">("available")
   const [change, setChange] = useState(0)
   const [note, setNote] = useState("")
+  const [busy, setBusy] = useState(false)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -256,9 +257,11 @@ function AdjustDialog({ target, locationId, onClose }: { target: { variantId: Id
         </div>
         <DialogFooter>
           <Button
-            disabled={!change || !note.trim()}
+            disabled={!change || !note.trim() || busy}
             onClick={async () => {
-              try { await adjustStock({ variantId: target.variantId, locationId, bucket, change, note }); toast.success("Stock adjusted"); onClose() } catch (e) { toast.error(errMsg(e)) }
+              if (busy) return
+              setBusy(true)
+              try { await adjustStock({ variantId: target.variantId, locationId, bucket, change, note }); toast.success("Stock adjusted"); onClose() } catch (e) { toast.error(errMsg(e)); setBusy(false) }
             }}
           >
             Save
