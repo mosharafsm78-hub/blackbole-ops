@@ -71,6 +71,23 @@ export const forgetItemIds = internalMutation({
     for (const id of variantIds) await ctx.db.patch(id, { shopifyItemId: undefined })
   },
 })
+/** One-time helper: these sizes now live on a different Shopify listing. Forget the saved Shopify item and sync them
+ *  again, so the next push finds the right item by SKU. Changes nothing else. */
+export const relinkBySku = internalMutation({
+  args: { skus: v.array(v.string()) },
+  handler: async (ctx, { skus }) => {
+    let n = 0
+    for (const sku of skus) {
+      const vr = await ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", sku.toUpperCase())).first()
+      if (!vr) continue
+      await ctx.db.patch(vr._id, { shopifyItemId: undefined })
+      if (!(await ctx.db.query("shopifyDirty").withIndex("by_variant", (q) => q.eq("variantId", vr._id)).first())) await ctx.db.insert("shopifyDirty", { variantId: vr._id, at: Date.now() })
+      n++
+    }
+    if (n) await ctx.scheduler.runAfter(3000, internal.shopifyStock.flush, {})
+    return n
+  },
+})
 export const putToken = internalMutation({
   args: { token: v.optional(v.any()), error: v.optional(v.any()) },
   handler: async (ctx, { token, error }) => {

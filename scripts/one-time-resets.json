@@ -5275,5 +5275,23 @@
         "books.enter"
       ]
     }
+  },
+  {
+    "id": "2026-12-02-rivets-grey-relink",
+    "fn": "shopifyStock:relinkBySku",
+    "args": {
+      "skus": [
+        "BB-SH-RDTS-BLKOL-40",
+        "BB-SH-RDTS-BLKOL-41",
+        "BB-SH-RDTS-BLKOL-42",
+        "BB-SH-RDTS-BLKOL-43",
+        "BB-SH-RDTS-BLKOL-44",
+        "BB-SN-BBSFN-GREY-40",
+        "BB-SN-BBSFN-GREY-41",
+        "BB-SN-BBSFN-GREY-42",
+        "BB-SN-BBSFN-GREY-43",
+        "BB-SN-BBSFN-GREY-44"
+      ]
+    }
   }
 ]
