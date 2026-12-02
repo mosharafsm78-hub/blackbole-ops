@@ -413,6 +413,23 @@ async function validSignature(secret: string | undefined, raw: string, header: s
   return hex === header.slice(7)
 }
 
+/** Meta accepted the message but could not deliver it (customer not on WhatsApp, Meta's per-user limit, blocked…).
+ *  Mark that order's confirmation as failed so the team sees it and calls, instead of waiting for a reply that never comes. */
+export const deliveryFailed = internalMutation({
+  args: { waId: v.string(), code: v.string(), title: v.string() },
+  handler: async (ctx, { waId, code, title }) => {
+    const since = Date.now() - 3 * 86400000
+    const evs = await ctx.db.query("waVerifyEvents").withIndex("by_at", (q) => q.gte("at", since)).order("desc").take(400)
+    const ev = evs.find((e) => e.waId === waId && e.result === "auto_sent" && e.orderId)
+    if (!ev || !ev.orderId) return
+    await ctx.db.patch(ev._id, { result: "auto_failed", out: [...(ev.out ?? []), `Meta could not deliver: ${code} ${title}`.slice(0, 200)] })
+    const o = await ctx.db.get(ev.orderId)
+    if (!o || o.deletedAt) return
+    if (o.waVerify?.result === "sent") await ctx.db.patch(o._id, { waVerify: undefined, followUpAt: Date.now() })
+    await logOrder(ctx, o._id, `WhatsApp confirmation was NOT delivered (${title || code}). Please call the customer.`, "WhatsApp verify")
+  },
+})
+
 export const webhook = httpAction(async (ctx, req) => {
   const { conf: c, sec } = await ctx.runQuery(internal.whatsappVerify.liveConf, {})
   if (req.method === "GET") { // Meta checks the address once, with our verify token
@@ -426,6 +443,11 @@ export const webhook = httpAction(async (ctx, req) => {
   if (!c.enabled) return new Response("ok", { status: 200 })
   let body: any
   try { body = JSON.parse(raw) } catch { return new Response("ok", { status: 200 }) }
+  for (const entry of body?.entry ?? []) for (const ch of entry?.changes ?? []) for (const st of ch?.value?.statuses ?? []) {
+    if (st?.status !== "failed" || !st.recipient_id) continue
+    const er = st.errors?.[0] ?? {}
+    try { await ctx.runMutation(internal.whatsappVerify.deliveryFailed, { waId: String(st.recipient_id), code: String(er.code ?? ""), title: String(er.title ?? er.message ?? "not delivered").slice(0, 120) }) } catch (e) { console.error("WhatsApp status failed", e) }
+  }
   for (const entry of body?.entry ?? []) for (const ch of entry?.changes ?? []) for (const m of ch?.value?.messages ?? []) {
     const text = m.type === "text" ? m.text?.body : undefined
     const buttonId = m.type === "interactive" ? (m.interactive?.button_reply?.id ?? m.interactive?.list_reply?.id) : m.type === "button" ? m.button?.payload : undefined
