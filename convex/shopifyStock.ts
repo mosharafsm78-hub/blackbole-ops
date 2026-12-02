@@ -351,6 +351,12 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
         inventoryItem: { sku: x.sku, tracked: true, ...(x.cost > 0 ? { cost: String(x.cost) } : {}) },
         inventoryQuantities: stockOf(x.id),
       })
+      // productVariantsBulkCreate takes a different shape than productSet: no top-level sku (it lives in inventoryItem)
+      // and quantities as { locationId, availableQuantity }
+      const bulkInput = (x: any, i: number) => {
+        const { sku: _sku, inventoryQuantities, ...rest } = variantInput(x, i)
+        return { ...rest, inventoryQuantities: inventoryQuantities.map((q: any) => ({ locationId: q.locationId, availableQuantity: q.quantity })) }
+      }
       const found: { sku: string; itemId: string }[] = []
       const todo = g.variants.map((x: any, i: number) => ({ x, i })).filter(({ x }: any) => !have.has(x.sku))
       if (!have.size) {
@@ -373,7 +379,7 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
         if (g.images.length) await ctx.scheduler.runAfter(45_000, internal.shopifyStock.adoptImage, { productId: g.productId, shopifyProductId: r.productSet.product.id, oldUrls: g.images, tries: 0 })
       } else if (todo.length) {
         const productId = [...have.values()][0].productId
-        const r = await gql(ctx, `mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkCreate(productId: $id, variants: $v) { productVariants { sku inventoryItem { id } } userErrors { field message } } }`, { id: productId, v: todo.map(({ x, i }: any) => variantInput(x, i)) })
+        const r = await gql(ctx, `mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkCreate(productId: $id, variants: $v) { productVariants { sku inventoryItem { id } } userErrors { field message } } }`, { id: productId, v: todo.map(({ x, i }: any) => bulkInput(x, i)) })
         const errs = r.productVariantsBulkCreate.userErrors
         if (errs?.length) throw new Error(errs.map((e: any) => e.message).join("; "))
         for (const n of r.productVariantsBulkCreate.productVariants) found.push({ sku: n.sku, itemId: n.inventoryItem.id })
