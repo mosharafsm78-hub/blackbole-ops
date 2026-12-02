@@ -506,7 +506,10 @@ function OrdersPage() {
                       </div>
                     ) : null}
                     {o.lastCallOutcome && <div className="text-muted-foreground">{o.lastCallOutcome}</div>}
-                    {o.followUpAt && (
+                    {o.followUpAt && (o.callCount ?? 0) === 0 ? (
+                      // Nobody has called this customer yet: it is a first call, not a "call again"
+                      <div className="whitespace-nowrap font-medium text-tone-green" data-testid="first-call">Please call them</div>
+                    ) : o.followUpAt && (
                       <div className={cn("whitespace-nowrap font-medium", o.followUpAt <= Date.now() ? "text-tone-red" : "text-tone-amber")}>
                         Call again {new Date(o.followUpAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
                       </div>
