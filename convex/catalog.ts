@@ -772,7 +772,7 @@ export const syncStockToShopify = internalMutation({
 /** One-time: give an existing (website-imported) product real SKUs and a weight, and add fake (not-in-hand) pairs in every size.
  *  Finds the product by its website handle; if Ops has none yet, makes it (the website import links it later by SKU). Safe to re-run. */
 export const skuAndFakeStock = internalMutation({
-  args: { handle: v.string(), title: v.string(), skuPrefix: v.string(), sizes: v.array(v.string()), weightKg: v.number(), fakeQty: v.number(), price: v.number(), costFrom: v.optional(v.string()), bareTitle: v.optional(v.boolean()) },
+  args: { handle: v.string(), title: v.string(), skuPrefix: v.string(), sizes: v.array(v.string()), weightKg: v.number(), fakeQty: v.number(), price: v.number(), costFrom: v.optional(v.string()), bareTitle: v.optional(v.boolean()), itemIds: v.optional(v.record(v.string(), v.string())) },
   handler: async (ctx, a) => {
     const now = Date.now()
     let prod = await ctx.db.query("products").withIndex("by_handle", (q) => q.eq("handle", a.handle)).first()
@@ -788,9 +788,10 @@ export const skuAndFakeStock = internalMutation({
       let vr = existing.find((x) => x.sku === sku) ?? existing.find((x) => x.active && new RegExp(`(^|[^0-9])${size}\\s*$`).test(x.title))
       const cost = sibVars.find((x) => x.active && x.sku.endsWith(`-${size}`))?.purchasePrice ?? 0
       if (vr) {
-        await ctx.db.patch(vr._id, { sku, weightKg: a.weightKg, active: true, ...(vr.purchasePrice ? {} : { purchasePrice: cost }) })
+        await ctx.db.patch(vr._id, { sku, weightKg: a.weightKg, active: true, ...(vr.purchasePrice ? {} : { purchasePrice: cost }), ...(a.itemIds?.[size] ? { shopifyItemId: a.itemIds[size] } : {}) })
       } else {
-        const id = await ctx.db.insert("variants", { productId, sku, title: a.bareTitle ? size : `Bronze / ${size}`, weightKg: a.weightKg, price: a.price, purchasePrice: cost, active: true, createdAt: now })
+        // itemIds = the size's existing Shopify inventory item: linking it directly means the sync never has to look it up by SKU (and can never make a second listing)
+        const id = await ctx.db.insert("variants", { productId, sku, title: a.bareTitle ? size : `Bronze / ${size}`, weightKg: a.weightKg, price: a.price, purchasePrice: cost, active: true, createdAt: now, ...(a.itemIds?.[size] ? { shopifyItemId: a.itemIds[size] } : {}) })
         vr = (await ctx.db.get(id))!
       }
       items.push({ variantId: vr._id, qty: a.fakeQty })

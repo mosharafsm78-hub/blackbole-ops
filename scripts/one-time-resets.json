@@ -5349,5 +5349,69 @@
         "BB-SN-BMMS-BLK-43"
       ]
     }
+  },
+  {
+    "id": "2026-12-03-veyron-black-suede-40",
+    "fn": "catalog:skuAndFakeStock",
+    "args": {
+      "handle": "blackbole-veyron-black-suede-penny-chunky-loafer",
+      "title": "BlackBole Veyron Black Suede Penny Chunky Loafer",
+      "skuPrefix": "BB-SH-VBSPC-BLK",
+      "weightKg": 0.3,
+      "price": 1980,
+      "costFrom": "Penny Chunky Loafer",
+      "bareTitle": true,
+      "sizes": [
+        "40"
+      ],
+      "fakeQty": 8,
+      "itemIds": {
+        "40": "gid://shopify/InventoryItem/50946075033737"
+      }
+    }
+  },
+  {
+    "id": "2026-12-03-veyron-black-suede-41-43",
+    "fn": "catalog:skuAndFakeStock",
+    "args": {
+      "handle": "blackbole-veyron-black-suede-penny-chunky-loafer",
+      "title": "BlackBole Veyron Black Suede Penny Chunky Loafer",
+      "skuPrefix": "BB-SH-VBSPC-BLK",
+      "weightKg": 0.3,
+      "price": 1980,
+      "costFrom": "Penny Chunky Loafer",
+      "bareTitle": true,
+      "sizes": [
+        "41",
+        "42",
+        "43"
+      ],
+      "fakeQty": 10,
+      "itemIds": {
+        "41": "gid://shopify/InventoryItem/50946075066505",
+        "42": "gid://shopify/InventoryItem/50946075099273",
+        "43": "gid://shopify/InventoryItem/50946075132041"
+      }
+    }
+  },
+  {
+    "id": "2026-12-03-veyron-black-suede-44",
+    "fn": "catalog:skuAndFakeStock",
+    "args": {
+      "handle": "blackbole-veyron-black-suede-penny-chunky-loafer",
+      "title": "BlackBole Veyron Black Suede Penny Chunky Loafer",
+      "skuPrefix": "BB-SH-VBSPC-BLK",
+      "weightKg": 0.3,
+      "price": 1980,
+      "costFrom": "Penny Chunky Loafer",
+      "bareTitle": true,
+      "sizes": [
+        "44"
+      ],
+      "fakeQty": 9,
+      "itemIds": {
+        "44": "gid://shopify/InventoryItem/50946075164809"
+      }
+    }
   }
 ]
