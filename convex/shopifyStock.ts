@@ -237,7 +237,9 @@ async function itemIds(ctx: any, rows: { variantId: string; sku: string; itemId?
   for (let k = 0; k < need.length; k += 40) {
     const part = need.slice(k, k + 40)
     const res = await gql(ctx, `query($q: String!) { productVariants(first: 250, query: $q) { nodes { sku inventoryItem { id } } } }`, { q: part.map((s) => `sku:"${s.replace(/"/g, "")}"`).join(" OR ") })
-    for (const n of res.productVariants.nodes) if (n.sku && part.includes(n.sku)) found.set(n.sku, n.inventoryItem.id)
+    // Shopify SKUs are sometimes typed in a different case than in Ops (e.g. "BLk" vs "BLK"): match ignoring case
+    const byUp = new Map(part.map((s) => [s.toUpperCase(), s] as [string, string]))
+    for (const n of res.productVariants.nodes) { const mine = n.sku ? byUp.get(String(n.sku).toUpperCase()) : undefined; if (mine) found.set(mine, n.inventoryItem.id) }
   }
   const save: { id: any; itemId: string }[] = []
   for (const r of rows) if (!r.itemId && found.has(r.sku)) { r.itemId = found.get(r.sku); save.push({ id: r.variantId, itemId: r.itemId! }) }
@@ -360,7 +362,7 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
       const q = g.variants.map((x: any) => `sku:"${x.sku.replace(/"/g, "")}"`).join(" OR ")
       const res = await gql(ctx, `query($q: String!) { productVariants(first: 250, query: $q) { nodes { sku product { id } inventoryItem { id } } } }`, { q })
       const have = new Map<string, { productId: string; itemId: string }>()
-      for (const n of res.productVariants.nodes) if (n.sku) have.set(n.sku, { productId: n.product.id, itemId: n.inventoryItem.id })
+      for (const n of res.productVariants.nodes) if (n.sku) have.set(String(n.sku).toUpperCase(), { productId: n.product.id, itemId: n.inventoryItem.id })
       // option names/values as set on the Website page (Color / Size…), else worked out from the size titles
       const opts = g.optionNames.length
         ? { names: g.optionNames as string[], values: g.variants.map((x: any) => g.optionNames.map((n: string, k: number) => x.options[n] || (k === g.optionNames.length - 1 ? x.title : "Default"))) }
@@ -379,7 +381,7 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
         return { ...rest, inventoryQuantities: inventoryQuantities.map((q: any) => ({ locationId: q.locationId, availableQuantity: q.quantity })) }
       }
       const found: { sku: string; itemId: string }[] = []
-      const todo = g.variants.map((x: any, i: number) => ({ x, i })).filter(({ x }: any) => !have.has(x.sku))
+      const todo = g.variants.map((x: any, i: number) => ({ x, i })).filter(({ x }: any) => !have.has(String(x.sku).toUpperCase()))
       if (!have.size) {
         const r = await gql(ctx, `mutation($input: ProductSetInput!) { productSet(input: $input, synchronous: true) { product { id variants(first: 100) { nodes { sku inventoryItem { id } } } } userErrors { field message } } }`, {
           input: {
@@ -512,14 +514,14 @@ export const preview = action({
     if (!(await ctx.runQuery(internal.shopifyStock.isAdmin, {}))) throw new ConvexError("Not allowed")
     try {
       const rows = await ctx.runQuery(internal.shopifyStock.targets, {})
-      const want = new Map<string, number>(rows.map((r: { sku: string; shopLoc: string; qty: number }) => [`${r.sku}|${r.shopLoc}`, r.qty] as [string, number]))
+      const want = new Map<string, number>(rows.map((r: { sku: string; shopLoc: string; qty: number }) => [`${String(r.sku).toUpperCase()}|${r.shopLoc}`, r.qty] as [string, number]))
       const have = new Map<string, number>()
       let after: string | null = null
       for (let page = 0; page < 60; page++) {
         const d: any = await gql(ctx, `query($after: String) { productVariants(first: 200, after: $after) { pageInfo { hasNextPage endCursor } nodes { sku inventoryItem { inventoryLevels(first: 5) { nodes { location { id } quantities(names: ["available"]) { quantity } } } } } } }`, { after })
         for (const n of d.productVariants.nodes) {
           if (!n.sku) continue
-          for (const l of n.inventoryItem.inventoryLevels.nodes) have.set(`${n.sku}|${l.location.id}`, l.quantities[0]?.quantity ?? 0)
+          for (const l of n.inventoryItem.inventoryLevels.nodes) have.set(`${String(n.sku).toUpperCase()}|${l.location.id}`, l.quantities[0]?.quantity ?? 0)
         }
         if (!d.productVariants.pageInfo.hasNextPage) break
         after = d.productVariants.pageInfo.endCursor
@@ -601,7 +603,7 @@ export const driftRepair = internalAction({
         const d: any = await gql(ctx, `query($after: String) { productVariants(first: 200, after: $after) { pageInfo { hasNextPage endCursor } nodes { sku inventoryItem { inventoryLevels(first: 5) { nodes { location { id } quantities(names: ["available"]) { quantity } } } } } } }`, { after })
         for (const n of d.productVariants.nodes) {
           if (!n.sku) continue
-          for (const l of n.inventoryItem.inventoryLevels.nodes) have.set(`${n.sku}|${l.location.id}`, l.quantities[0]?.quantity ?? 0)
+          for (const l of n.inventoryItem.inventoryLevels.nodes) have.set(`${String(n.sku).toUpperCase()}|${l.location.id}`, l.quantities[0]?.quantity ?? 0)
         }
         if (!d.productVariants.pageInfo.hasNextPage) break
         after = d.productVariants.pageInfo.endCursor
@@ -612,7 +614,7 @@ export const driftRepair = internalAction({
         const pg: any = await ctx.runQuery(internal.shopifyStock.variantIdPage, { cursor })
         if (pg.ids.length) {
           const rows = await ctx.runQuery(internal.shopifyStock.targets, { variantIds: pg.ids })
-          for (const r of rows) { const h = have.get(`${r.sku}|${r.shopLoc}`); if (h !== undefined && h !== r.qty) bad.add(r.variantId) }
+          for (const r of rows) { const h = have.get(`${String(r.sku).toUpperCase()}|${r.shopLoc}`); if (h !== undefined && h !== r.qty) bad.add(r.variantId) }
         }
         if (pg.done) break
         cursor = pg.cursor

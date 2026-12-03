@@ -5337,5 +5337,17 @@
         }
       ]
     }
+  },
+  {
+    "id": "2026-12-03-meare-black-relink",
+    "fn": "shopifyStock:relinkBySku",
+    "args": {
+      "skus": [
+        "BB-SN-BMMS-BLK-40",
+        "BB-SN-BMMS-BLK-41",
+        "BB-SN-BMMS-BLK-42",
+        "BB-SN-BMMS-BLK-43"
+      ]
+    }
   }
 ]

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useMutation, useQuery } from "convex/react"
 import { toast } from "sonner"
@@ -36,6 +36,10 @@ function InventoryPage() {
   const [only, setOnly] = useState<"all" | "low" | "short">("all")
   const [adjust, setAdjust] = useState<{ variantId: Id<"variants">; label: string } | null>(null)
   const [move, setMove] = useState<{ variantId: Id<"variants">; label: string; fromId?: Id<"locations"> } | null>(null)
+  // The page used to draw all ~5,000 sizes at once, which made it very slow. Draw the first batch; search and the
+  // filters still look through everything, and "Show more" adds the rest.
+  const [shown, setShown] = useState(150)
+  useEffect(() => { setShown(150) }, [q, only, loc])
 
   const rows = useMemo(() => {
     if (!data) return []
@@ -95,7 +99,7 @@ function InventoryPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y">
-                      {rows.map((r) => (
+                      {rows.slice(0, shown).map((r) => (
                         <tr key={r._id} className="hover:bg-muted/30">
                           <td className="p-3 font-mono text-xs">{r.sku}</td>
                           <td className="p-3">{r.productName} <span className="text-muted-foreground">· {r.title}</span></td>
@@ -126,7 +130,14 @@ function InventoryPage() {
                   </table>
                 </div>
               )}
-              {can("inventory.adjust") && loc === "all" && <p className="mt-2 text-xs text-muted-foreground">Pick a warehouse above to adjust stock.</p>}
+              {rows.length > shown && (
+                <div className="mt-3 flex items-center gap-3 text-sm text-muted-foreground" data-testid="inventory-show-more">
+                  <span>Showing {shown} of {rows.length}. Search above to find a size.</span>
+                  <Button size="sm" variant="outline" onClick={() => setShown((n) => n + 300)}>Show 300 more</Button>
+                  <Button size="sm" variant="outline" onClick={() => setShown(rows.length)}>Show all</Button>
+                </div>
+              )}
+              {can("inventory.adjust") && loc === "all" &&<p className="mt-2 text-xs text-muted-foreground">Pick a warehouse above to adjust stock.</p>}
             </>
           )}
         </TabsContent>
