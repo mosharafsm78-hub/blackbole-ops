@@ -5413,5 +5413,10 @@
         "44": "gid://shopify/InventoryItem/50946075164809"
       }
     }
+  },
+  {
+    "id": "2026-12-05-wa-resend-failed",
+    "fn": "whatsappVerify:resendFailed",
+    "args": { "hours": 24 }
   }
 ]

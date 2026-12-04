@@ -343,6 +343,27 @@ export const backfillSentBadge = internalMutation({
     return n
   },
 })
+/** One-time: resend the confirmation to recent Pending orders whose message failed (e.g. while Meta billing was unpaid).
+ *  Only orders placed in the last `hours`, still Pending, and with no customer answer yet. Spaced 5 s apart. */
+export const resendFailed = internalMutation({
+  args: { hours: v.number() },
+  handler: async (ctx, { hours }) => {
+    const since = Date.now() - hours * 3600_000
+    const done = new Set<string>()
+    let i = 0
+    for (const ev of await ctx.db.query("waVerifyEvents").withIndex("by_at", (q) => q.gte("at", since)).take(3000)) {
+      if (ev.result !== "auto_failed" || !ev.orderId || done.has(ev.orderId) || !ev.wamid.startsWith("auto-")) continue
+      const o = await ctx.db.get(ev.orderId)
+      if (!o || o.deletedAt || o.status !== "pending" || o._creationTime < since) continue
+      if (o.waVerify && o.waVerify.result !== "sent") continue // the customer already answered
+      done.add(ev.orderId)
+      await ctx.db.delete(ev._id) // lets sendConfirmation claim the order again
+      if (o.waVerify) await ctx.db.patch(o._id, { waVerify: undefined })
+      await ctx.scheduler.runAfter(i++ * 5000, internal.whatsappVerify.sendConfirmation, { orderId: o._id })
+    }
+    return { resent: done.size }
+  },
+})
 export const orderPhone = internalQuery({
   args: { orderId: v.id("orders") },
   handler: async (ctx, { orderId }) => (await ctx.db.get(orderId))?.phone ?? null,
