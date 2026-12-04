@@ -21,6 +21,9 @@ import { whTone } from "@/lib/warehouse"
 
 type Search = { tab: string; q?: string; source?: string; range?: string; flag?: string; wh?: string; st?: string; hold?: string }
 
+// "Please call them" is only for orders still waiting to be confirmed: not once the customer confirmed (WhatsApp / auto call) or the order moved on (Approved etc.).
+const needsFirstCall = (o: any) => (o.status === "pending" || o.status === "on_hold") && o.waVerify?.result !== "confirmed" && o.autoCall?.result !== "confirmed"
+
 export const Route = createFileRoute("/_app/orders")({
   validateSearch: (s: Record<string, unknown>): Search => ({
     tab: typeof s.tab === "string" ? s.tab : "pending",
@@ -506,10 +509,10 @@ function OrdersPage() {
                       </div>
                     ) : null}
                     {o.lastCallOutcome && <div className="text-muted-foreground">{o.lastCallOutcome}</div>}
-                    {o.followUpAt && (o.callCount ?? 0) === 0 ? (
+                    {o.followUpAt && (o.callCount ?? 0) === 0 ? (needsFirstCall(o) && (
                       // Nobody has called this customer yet: it is a first call, not a "call again"
                       <div className="whitespace-nowrap font-medium text-tone-green" data-testid="first-call">Please call them</div>
-                    ) : o.followUpAt && (
+                    )) : o.followUpAt && (
                       <div className={cn("whitespace-nowrap font-medium", o.followUpAt <= Date.now() ? "text-tone-red" : "text-tone-amber")}>
                         Call again {new Date(o.followUpAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
                       </div>
