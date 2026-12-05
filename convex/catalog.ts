@@ -804,6 +804,26 @@ export const skuAndFakeStock = internalMutation({
   },
 })
 
+/** One-time: a product that had sizes only now has colours on Shopify. Puts the colour in front of size-only titles ("40" → "Black / 40")
+ *  for the sizes whose SKU starts with `skuPrefix`, and links each size to its Shopify inventory item when given. Safe to re-run. */
+export const prefixColourTitles = internalMutation({
+  args: { skuPrefix: v.string(), colour: v.string(), itemIds: v.optional(v.record(v.string(), v.string())) },
+  handler: async (ctx, a) => {
+    const pre = a.skuPrefix.trim().toUpperCase()
+    const productIds = new Set<Id<"products">>()
+    let titles = 0, links = 0
+    for (const vr of await ctx.db.query("variants").withIndex("by_sku", (q) => q.gte("sku", pre).lt("sku", pre + "~")).collect()) {
+      const size = vr.sku.slice(vr.sku.lastIndexOf("-") + 1)
+      const patch: Record<string, string> = {}
+      if (!vr.title.includes(a.colour)) { patch.title = `${a.colour} / ${vr.title}`; titles++ }
+      if (a.itemIds?.[size] && vr.shopifyItemId !== a.itemIds[size]) { patch.shopifyItemId = a.itemIds[size]; links++ }
+      if (Object.keys(patch).length) { await ctx.db.patch(vr._id, patch); productIds.add(vr.productId) }
+    }
+    for (const id of productIds) await marketingChanged(ctx, { productId: id })
+    return { titles, links }
+  },
+})
+
 /** One-time: a new colour on an EXISTING product (same website page). Copies the sibling colour's sizes (price, cost, weight, website fields) under
  *  the new colour's SKUs and adds fake (not-in-hand) pairs in every size. Safe to re-run: sizes that already exist are only topped up by nothing. */
 export const addColourVariants = internalMutation({

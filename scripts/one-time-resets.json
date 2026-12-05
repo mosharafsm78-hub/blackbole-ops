@@ -5438,5 +5438,28 @@
       "price": 1980,
       "imageUrl": "https://cdn.shopify.com/s/files/1/0648/0507/7129/files/veyron-burgundy-suede-loafer-1.jpg?v=1796465372"
     }
+  },
+  {
+    "id": "2026-12-05-veyron-black-colour-titles",
+    "fn": "catalog:prefixColourTitles",
+    "args": {
+      "skuPrefix": "BB-SH-VBSPC-BLK",
+      "colour": "Black"
+    }
+  },
+  {
+    "id": "2026-12-05-veyron-chocolate-brown-shopify-links",
+    "fn": "catalog:prefixColourTitles",
+    "args": {
+      "skuPrefix": "BB-SH-VBSPC-CBR",
+      "colour": "Chocolate Brown",
+      "itemIds": {
+        "40": "gid://shopify/InventoryItem/51455615107209",
+        "41": "gid://shopify/InventoryItem/51455615139977",
+        "42": "gid://shopify/InventoryItem/51455615172745",
+        "43": "gid://shopify/InventoryItem/51455615205513",
+        "44": "gid://shopify/InventoryItem/51455615238281"
+      }
+    }
   }
 ]

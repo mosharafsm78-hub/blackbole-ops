@@ -65,4 +65,18 @@ describe("skuAndFakeStock", () => {
     expect(out.stock).toBe(0)
     expect(out.dirty).toBe(0)
   })
+
+  it("prefixColourTitles puts the colour in front of size-only titles, links Shopify items, and is safe to re-run", async () => {
+    const t = convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
+    await t.run(async (ctx) => {
+      const p = await ctx.db.insert("products", { name: "Veyron", active: true, createdAt: 1 })
+      for (const s of [40, 41]) await ctx.db.insert("variants", { productId: p, sku: `BB-SH-VBSPC-BLK-${s}`, title: `${s}`, weightKg: 0.3, price: 1980, purchasePrice: 900, active: true })
+    })
+    const a = { skuPrefix: "BB-SH-VBSPC-BLK", colour: "Black", itemIds: { "40": "gid://shopify/InventoryItem/1" } }
+    expect(await t.mutation(internal.catalog.prefixColourTitles, a)).toEqual({ titles: 2, links: 1 })
+    expect(await t.mutation(internal.catalog.prefixColourTitles, a)).toEqual({ titles: 0, links: 0 })
+    const vs = await t.run(async (ctx) => ctx.db.query("variants").collect())
+    expect(vs.map((v) => v.title).sort()).toEqual(["Black / 40", "Black / 41"])
+    expect(vs.find((v) => v.sku.endsWith("-40"))?.shopifyItemId).toBe("gid://shopify/InventoryItem/1")
+  })
 })
