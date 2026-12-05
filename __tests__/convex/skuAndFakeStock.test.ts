@@ -46,4 +46,23 @@ describe("skuAndFakeStock", () => {
     expect(out.st.every((s) => s?.available === 10 && s?.virtual === 10)).toBe(true)
     expect(await t.mutation(internal.catalog.addColourVariants, a)).toEqual({ skipped: "already exists" })
   })
+
+  it("addColourVariants with fakeQty 0 adds the colour with no stock and nothing queued for Shopify", async () => {
+    const t = convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
+    await t.run(async (ctx) => {
+      await ctx.db.insert("locations", { name: "Dhaka", isDefault: true, active: true } as any)
+      const p = await ctx.db.insert("products", { name: "Veyron Black Suede", active: true, createdAt: 1 })
+      for (const s of [40, 41]) await ctx.db.insert("variants", { productId: p, sku: `BB-SH-VBSPC-BLK-${s}`, title: `${s}`, weightKg: 0.3, price: 1980, purchasePrice: 900, active: true })
+    })
+    const a = { siblingSkuPrefix: "BB-SH-VBSPC-BLK", from: "Black", to: "Burgundy", skuPrefix: "BB-SH-VBSPC-BUR", sizes: ["40", "41"], fakeQty: 0, price: 1980, imageUrl: "https://cdn.example/b.jpg" }
+    expect(await t.mutation(internal.catalog.addColourVariants, a)).toMatchObject({ sizes: 2 })
+    const out = await t.run(async (ctx) => {
+      const vs = (await ctx.db.query("variants").collect()).filter((v) => v.sku.includes("-BUR-"))
+      return { vs, stock: (await ctx.db.query("stock").collect()).length, dirty: (await ctx.db.query("shopifyDirty").collect()).length }
+    })
+    expect(out.vs.map((v) => v.title).sort()).toEqual(["Burgundy / 40", "Burgundy / 41"])
+    expect(out.vs.every((v) => v.imageUrl === "https://cdn.example/b.jpg" && v.purchasePrice === 900)).toBe(true)
+    expect(out.stock).toBe(0)
+    expect(out.dirty).toBe(0)
+  })
 })

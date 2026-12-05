@@ -5418,5 +5418,25 @@
     "id": "2026-12-05-wa-resend-failed",
     "fn": "whatsappVerify:resendFailed",
     "args": { "hours": 24 }
+  },
+  {
+    "id": "2026-12-05-veyron-chocolate-brown-suede",
+    "fn": "catalog:addColourVariants",
+    "args": {
+      "siblingSkuPrefix": "BB-SH-VBSPC-BLK",
+      "from": "Black",
+      "to": "Chocolate Brown",
+      "skuPrefix": "BB-SH-VBSPC-CBR",
+      "sizes": [
+        "40",
+        "41",
+        "42",
+        "43",
+        "44"
+      ],
+      "fakeQty": 0,
+      "price": 1980,
+      "imageUrl": "https://cdn.shopify.com/s/files/1/0648/0507/7129/files/veyron-burgundy-suede-loafer-1.jpg?v=1796465372"
+    }
   }
 ]
