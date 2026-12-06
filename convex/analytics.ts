@@ -24,6 +24,16 @@ export const page = internalQuery({
       ? ctx.db.query("orders").withIndex("by_delivered", (x) => x.gte("deliveredAt", from).lte("deliveredAt", to))
       : ctx.db.query("orders").withIndex("by_created", (x) => x.gte("createdAt", from).lte("createdAt", to))
     const res = await q.paginate({ cursor, numItems: 300 })
+    // Each line's product and its current name, so a renamed product stays one row (orders keep the name they were placed with).
+    const prodOf = new Map<string, { id: string; name: string } | null>()
+    const names = new Map<string, string>()
+    for (const o of res.page) for (const i of o.items) {
+      if (!i.variantId || prodOf.has(i.variantId)) continue
+      const vr = await ctx.db.get(i.variantId)
+      if (!vr) { prodOf.set(i.variantId, null); continue }
+      if (!names.has(vr.productId)) { const pr = await ctx.db.get(vr.productId); names.set(vr.productId, pr?.name ?? "") }
+      prodOf.set(i.variantId, { id: vr.productId, name: names.get(vr.productId) || "" })
+    }
     return {
       isDone: res.isDone,
       cursor: res.continueCursor,
@@ -42,7 +52,7 @@ export const page = internalQuery({
         method: o.paymentMethod || "Cash on delivery",
         partner: o.deliveryPartnerName || (o.deliveryType === "pickup" ? "Store pickup" : "—"),
         cost: (o.purchaseCost ?? 0) + (o.courierCost ?? o.courierFee ?? 0) + (o.codCost ?? 0) + (o.otherCost ?? 0),
-        items: o.items.map((i) => ({ sku: i.sku, name: i.name, attrs: i.attrs, qty: i.qty, amount: i.price * i.qty - i.discount })),
+        items: o.items.map((i) => { const pr = i.variantId ? prodOf.get(i.variantId) : null; return { sku: i.sku, name: pr?.name || i.name, productId: pr?.id ?? null, attrs: i.attrs, qty: i.qty, amount: i.price * i.qty - i.discount } }),
       })),
     }
   },
@@ -101,7 +111,7 @@ export const run = action({
       else open++
       if (!isCan) { collected += r.paid; discount += r.discount; deliveryFees += r.deliveryFee }
       for (const it of r.items) {
-        const key = it.name
+        const key = it.productId ? `p:${it.productId}` : `n:${it.name}`
         const p = products.get(key) ?? { name: it.name, sku: it.sku.split("-").slice(0, -1).join("-") || it.sku, qty: 0, amount: 0, deliveredQty: 0, returnedQty: 0, cancelledQty: 0, openQty: 0, orders: 0 }
         if (isCan) { p.cancelledQty += it.qty; products.set(key, p); continue } // cancelled: counted on its own, not in sold qty/amount
         items += it.qty
