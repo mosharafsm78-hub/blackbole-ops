@@ -40,7 +40,7 @@ describe("website order status", () => {
     const ok = await get(t, `invoice=BB-${invoiceNo}&phone=01711000000`)
     expect(ok.status).toBe(200)
     const { order } = await ok.json()
-    expect(Object.keys(order).sort()).toEqual(["courier", "createdAt", "due", "invoice", "items", "note", "paid", "status", "step", "total", "tracking", "trackingUrl"])
+    expect(Object.keys(order).sort()).toEqual(["courier", "courierUpdate", "createdAt", "deliveryFee", "discount", "due", "invoice", "items", "lines", "note", "paid", "payment", "preOrder", "status", "step", "steps", "stopped", "subtotal", "total", "tracking", "trackingUrl", "updatedAt", "websiteOrder"])
     expect(order).toMatchObject({ invoice: `BB-${invoiceNo}`, status: "Order received", total: 1570, paid: 500, due: 1070, courier: null, trackingUrl: null })
     expect(order.items).toEqual([{ name: "Harbor Shore Sandal - Black", size: "42", qty: 1 }])
     const raw = JSON.stringify(order)

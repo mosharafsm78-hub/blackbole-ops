@@ -484,6 +484,7 @@ export default defineSchema({
     .index("by_customer", ["customerId", "createdAt"])
     .index("by_phone", ["phone"])
     .index("by_consignment", ["consignmentId"])
+    .index("by_external_name", ["externalName"]) // website order number "#30079", for Track your order
     .index("by_courier_invoice", ["courierInvoiceId"])
     .index("by_auto_approve", ["autoApproveAt"])
     // For BlackBole Marketing OS: pulls orders changed since its last sync (convex/marketingFeed.ts)
