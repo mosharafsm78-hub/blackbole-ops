@@ -387,13 +387,15 @@ function QuickSearch({ q, setQ }: { q: string; setQ: (v: string) => void }) {
   useEffect(() => { const t = setTimeout(() => setTerm(q.trim()), 250); return () => clearTimeout(t) }, [q])
   // One look per typed term (not a live subscription): a name search reads thousands of orders, and a live one would re-read them on every new order.
   const convex = useConvex()
-  const [results, setResults] = useState<any[] | undefined>(undefined)
+  const [results, setResults] = useState<any[] | null | undefined>(undefined)
   useEffect(() => {
     if (term.length < 3) { setResults(undefined); return }
     let live = true
     setResults(undefined)
-    convex.query(api.orders.search, { term }).then((r) => { if (live) setResults(r as any[]) }).catch(() => { if (live) setResults([]) })
-    return () => { live = false }
+    // never spin forever: after 20 s show "try again" instead of "Searching…"
+    const slow = setTimeout(() => { if (live) setResults(null) }, 20000)
+    convex.query(api.orders.search, { term }).then((r) => { if (live) { clearTimeout(slow); setResults(r as any[]) } }).catch(() => { if (live) { clearTimeout(slow); setResults(null) } })
+    return () => { live = false; clearTimeout(slow) }
   }, [convex, term])
   const show = open && term.length >= 3
   const go = (id: string) => { setOpen(false); setQ(""); navigate({ to: "/order", search: { id } }) }
@@ -415,6 +417,7 @@ function QuickSearch({ q, setQ }: { q: string; setQ: (v: string) => void }) {
       {show && (
         <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-96 overflow-auto rounded-xl border bg-popover p-1 shadow-lg" data-testid="quick-search-results">
           {results === undefined ? <div className="p-3 text-sm text-muted-foreground">Searching…</div>
+            : results === null ? <div className="p-3 text-sm text-muted-foreground">Search didn’t finish. Press Enter to try again, or refresh the page.</div>
             : results.length === 0 ? <div className="p-3 text-sm text-muted-foreground">No order found for “{term}”</div>
             : (
               <>

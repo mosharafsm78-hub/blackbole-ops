@@ -631,9 +631,13 @@ async function findOrders(ctx: QueryCtx, term: string) {
     const byConsignment = await ctx.db.query("orders").withIndex("by_consignment", (q) => q.eq("consignmentId", t)).collect()
     if (byConsignment.length) rows = byConsignment
   }
-  if (!rows.length) {
+  if (!rows.length && /\p{L}/u.test(t)) {
+    // names: the search index answers at once (matching whole words, the last one as a prefix: "Shop" finds "Shopon")
+    rows = await ctx.db.query("orders").withSearchIndex("search_customer", (q) => q.search("customerName", t)).take(100)
+  }
+  if (!rows.length && !/\s/.test(t)) {
     const low = t.toLowerCase()
-    rows = (await ctx.db.query("orders").withIndex("by_created").order("desc").take(4000)).filter(
+    rows = (await ctx.db.query("orders").withIndex("by_created").order("desc").take(1500)).filter(
       (o) => o.customerName.toLowerCase().includes(low) || o.items.some((i) => i.sku.toLowerCase() === low) || (o.consignmentId ?? "").toLowerCase().includes(low),
     )
   }

@@ -5461,5 +5461,10 @@
         "44": "gid://shopify/InventoryItem/51455615238281"
       }
     }
+  },
+  {
+    "id": "2026-12-07-fix-item-photos",
+    "fn": "orders:fixItemPhotos",
+    "args": { "days": 30 }
   }
 ]

@@ -487,7 +487,9 @@ export default defineSchema({
     .index("by_courier_invoice", ["courierInvoiceId"])
     .index("by_auto_approve", ["autoApproveAt"])
     // For BlackBole Marketing OS: pulls orders changed since its last sync (convex/marketingFeed.ts)
-    .index("by_updated", ["updatedAt"]),
+    .index("by_updated", ["updatedAt"])
+    // Quick search by customer name: an index instead of reading thousands of orders (that took ~15 s)
+    .searchIndex("search_customer", { searchField: "customerName" }),
 
   // Order timeline: system logs, internal notes and customer-care calls
   orderEvents: defineTable({

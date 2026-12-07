@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel"
 import { bumpStock, currentStaff, invoiceLabel, nextCounter, receiveAvailable, requirePerm } from "./lib"
 import { COMMITTED_STATUSES } from "./rules"
 import { marketingChanged } from "./marketingPush"
-import { applyTestStock } from "./stockCheck"
+import { applyTestStock, fakeOf } from "./stockCheck"
 import { moveOne } from "./outlets"
 
 const variantInput = v.object({
@@ -351,6 +351,19 @@ export const adjustStock = mutation({
   handler: async (ctx, a) => {
     const me = await requirePerm(ctx, "inventory.adjust")
     if (!a.note.trim()) throw new ConvexError("Write a reason for the adjustment")
+    // Taking pairs off: real pairs go first; anything beyond them was fake (test) stock, so the fake count drops too.
+    // Without this the fake count stayed and the next received purchase was swallowed by it (PO-0020 Sidmouth, 7 Dec 2026).
+    if (a.bucket === "available" && a.change < 0) {
+      const row = await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", a.variantId).eq("locationId", a.locationId)).unique()
+      if (row) {
+        const fake = fakeOf(row), real = row.available - fake, virt = Math.max(0, row.virtual ?? 0)
+        const over = Math.min(virt, Math.max(0, -a.change - real))
+        if (over > 0) {
+          await ctx.db.patch(row._id, { virtual: virt - over })
+          await ctx.db.insert("stockLogs", { variantId: a.variantId, locationId: a.locationId, bucket: "virtual", change: -over, reason: "Manual adjustment", note: `${over} fake pair${over === 1 ? "" : "s"} removed`, byName: me.staff.name, at: Date.now() })
+        }
+      }
+    }
     await bumpStock(ctx, { variantId: a.variantId, locationId: a.locationId, bucket: a.bucket, change: a.change, reason: "Manual adjustment", note: a.note, byName: me.staff.name })
   },
 })
