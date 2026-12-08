@@ -6,6 +6,7 @@ import { internalMutation, mutation } from "./functions"
 import type { Doc, Id } from "./_generated/dataModel"
 import { bumpStock, currentStaff, requirePerm } from "./lib"
 import { variantLabel } from "./catalog"
+import { realOf } from "./stockCheck"
 
 const DAY = 86_400_000
 const MAX_RANGE = 93 * DAY
@@ -117,7 +118,7 @@ export const salesOverview = query({
       return { locationId: l._id, name: l.name, active: l.active, pairs: mine.reduce((s, x) => s + x.qty, 0), amount: mine.reduce((s, x) => s + x.qty * x.unitPrice, 0), cost: mine.reduce((s, x) => s + x.qty * x.unitCost, 0) }
     })
     let left = 0
-    for (const l of locs) for (const r of await ctx.db.query("stock").withIndex("by_location", (q) => q.eq("locationId", l._id)).collect()) left += r.available
+    for (const l of locs) for (const r of await ctx.db.query("stock").withIndex("by_location", (q) => q.eq("locationId", l._id)).collect()) left += realOf(r)
     return { online, outlets, outletStockLeft: left, truncated: orders.length >= 5000 || sales.length >= 5000 }
   },
 })
@@ -237,7 +238,8 @@ export const outletStockList = query({
     const pcache = new Map<string, Doc<"products"> | null>()
     for (const l of outlets) {
       for (const r of await ctx.db.query("stock").withIndex("by_location", (q) => q.eq("locationId", l._id)).collect()) {
-        if (r.available <= 0) continue
+        const real = realOf(r) // only pairs really on the shelf: test (fake) pairs from the pre-sale stock are not at the outlet
+        if (real <= 0) continue
         const vr = await ctx.db.get(r.variantId)
         if (!vr) continue
         if (!pcache.has(vr.productId)) pcache.set(vr.productId, await ctx.db.get(vr.productId))
@@ -246,9 +248,9 @@ export const outletStockList = query({
         const g = products.get(p._id) ?? { productId: p._id, name: p.name, imageUrl: p.imageUrl, price: vr.price, total: 0, sizes: [] }
         let sz = g.sizes.find((x) => x.variantId === vr._id)
         if (!sz) { sz = { variantId: vr._id, sku: vr.sku, title: variantLabel(vr), inactive: vr.active === false, at: {}, total: 0 }; g.sizes.push(sz) }
-        sz.at[l.name] = r.available
-        sz.total += r.available
-        g.total += r.available
+        sz.at[l.name] = real
+        sz.total += real
+        g.total += real
         products.set(p._id, g)
       }
     }
