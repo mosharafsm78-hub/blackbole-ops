@@ -238,12 +238,16 @@ const rate = (r: AggRow) => (r.delivered + r.returned ? Math.round((r.delivered 
 function AggTable({ title, rows, limit }: { title: string; rows: AggRow[]; limit?: number }) {
   const [all, setAll] = useState(false)
   const shown = limit && !all ? rows.slice(0, limit) : rows
+  const totO = rows.reduce((t, r) => t + r.orders, 0)
+  const totV = rows.reduce((t, r) => t + r.value, 0)
+  const share = (n: number, t: number) => (t > 0 ? `${Math.round((n / t) * 1000) / 10}%` : "—")
+  const retPct = (r: AggRow) => (r.orders > 0 ? `${Math.round((r.returned / r.orders) * 1000) / 10}%` : "—")
   return (
-    <Panel title={title} csv={() => rows.map((r) => ({ Name: r.key, Orders: r.orders, Value: r.value, Delivered: r.delivered, Returned: r.returned, Cancelled: r.cancelled, "Success %": rate(r) ?? "" }))}>
+    <Panel title={title} csv={() => rows.map((r) => ({ Name: r.key, Orders: r.orders, "Orders %": share(r.orders, totO), Value: r.value, "Value %": share(r.value, totV), "Returned %": retPct(r), Delivered: r.delivered, Returned: r.returned, Cancelled: r.cancelled, "Success %": rate(r) ?? "" }))}>
       {rows.length === 0 ? <p className="py-4 text-sm text-muted-foreground">No orders.</p> : (
         <table className="w-full text-sm">
           <thead className="text-left text-xs text-muted-foreground">
-            <tr><th className="py-2 font-medium" /><th className="py-2 text-right font-medium">Orders</th><th className="py-2 text-right font-medium">Value</th><th className="py-2 text-right font-medium text-tone-green">Deliv.</th><th className="py-2 text-right font-medium text-tone-red">Ret.</th><th className="py-2 text-right font-medium">Success</th></tr>
+            <tr><th className="py-2 font-medium" /><th className="py-2 text-right font-medium">Orders</th><th className="py-2 pl-2 text-right font-medium">% of orders</th><th className="py-2 pl-2 text-right font-medium">Value</th><th className="py-2 pl-2 text-right font-medium">% of value</th><th className="py-2 text-right font-medium text-tone-green">Deliv.</th><th className="py-2 text-right font-medium text-tone-red">Ret.</th><th className="py-2 pl-2 text-right font-medium text-tone-red">Ret. %</th><th className="py-2 text-right font-medium">Success</th></tr>
           </thead>
           <tbody className="divide-y">
             {shown.map((r) => {
@@ -252,9 +256,12 @@ function AggTable({ title, rows, limit }: { title: string; rows: AggRow[]; limit
                 <tr key={r.key}>
                   <td className="py-2 pr-2">{r.key}</td>
                   <td className="py-2 text-right font-semibold tabular-nums">{r.orders}</td>
-                  <td className="py-2 text-right tabular-nums text-muted-foreground">{taka(r.value)}</td>
+                  <td className="py-2 pl-2 text-right tabular-nums">{share(r.orders, totO)}</td>
+                  <td className="py-2 pl-2 text-right tabular-nums text-muted-foreground">{taka(r.value)}</td>
+                  <td className="py-2 pl-2 text-right tabular-nums text-muted-foreground">{share(r.value, totV)}</td>
                   <td className="py-2 text-right tabular-nums text-tone-green">{r.delivered}</td>
                   <td className="py-2 text-right tabular-nums text-tone-red">{r.returned}</td>
+                  <td className="py-2 pl-2 text-right tabular-nums text-tone-red">{retPct(r)}</td>
                   <td className="py-2 text-right">{p === null ? <span className="text-muted-foreground">—</span> : <Pill tone={p >= 80 ? "green" : p >= 60 ? "amber" : "red"}>{p}%</Pill>}</td>
                 </tr>
               )
