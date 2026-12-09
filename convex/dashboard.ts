@@ -58,8 +58,12 @@ export const statsData = internalQuery({
     const returned = orders.filter((o) => ["pending_returned", "returned", "damaged"].includes(o.status)).length
     const cancelled = byStatus.cancelled ?? 0
     const resolved = delivered + returned
+    const approvedNow = orders.filter((o) => o.status === "approved")
 
     return {
+      holdToday: byStatus.on_hold ?? 0,
+      approvedToday: approvedNow.length,
+      approvedValue: approvedNow.reduce((t, o) => t + o.total, 0),
       returned,
       delivered,
       deliveredValue: orders.filter((o) => o.status === "delivered_due" || o.status === "delivered_paid").reduce((t, o) => t + o.total, 0),

@@ -204,6 +204,11 @@ function Dashboard() {
                       <div><div className="text-lg font-semibold tabular-nums text-tone-green">{t.delivered}</div><div className="text-muted-foreground">Delivered today</div></div>
                       <div><div className="text-lg font-semibold tabular-nums text-tone-gray">{t.cancelled}</div><div className="text-muted-foreground">Cancelled</div></div>
                     </div>
+                    <div className="mt-2 grid grid-cols-3 gap-2 border-t pt-3 text-center text-xs" data-testid="today-status">
+                      <div><div className="text-lg font-semibold tabular-nums text-tone-amber">{t.holdToday ?? 0}</div><div className="text-muted-foreground">On hold</div></div>
+                      <div><div className="text-lg font-semibold tabular-nums text-tone-blue">{t.approvedToday ?? 0}</div><div className="text-muted-foreground">Approved</div></div>
+                      <div><div className="text-lg font-semibold tabular-nums">{taka(t.approvedValue ?? 0)}</div><div className="text-muted-foreground">Approved value</div></div>
+                    </div>
                   </>
                 )
               })()}
