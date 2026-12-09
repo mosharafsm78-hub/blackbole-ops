@@ -500,7 +500,16 @@ async function withDupes(ctx: QueryCtx, page: Doc<"orders">[]) {
   const locs = new Map((await ctx.db.query("locations").collect()).map((l) => [l._id as string, l.name]))
   // One read of all open orders (a few hundred) instead of up to 30 full orders per row (thousands per page) —
   // that per-row read made the order list take seconds on BlackBole's own single-CPU server.
-  const openByPhone = page.length ? await openOrdersByPhone(ctx) : new Map<string, number>()
+  // Only the phones on this page, through the phone index (was: every open order, thousands of rows, on each search and page)
+  const openByPhone = new Map<string, number>()
+  const phones = [...new Set(page.map((o) => o.phone))]
+  if (phones.length > 120) for (const [k, n] of await openOrdersByPhone(ctx)) openByPhone.set(k, n)
+  else {
+    await Promise.all(phones.map(async (ph) => {
+      const rows = await ctx.db.query("orders").withIndex("by_phone", (q) => q.eq("phone", ph)).take(200)
+      openByPhone.set(ph, rows.filter((o) => !o.deletedAt && OPEN.includes(o.status as OrderStatus)).length)
+    }))
+  }
   return await Promise.all(
     page.map(async (o) => {
       const dupes = Math.max(0, (openByPhone.get(o.phone) ?? 0) - (!o.deletedAt && OPEN.includes(o.status as OrderStatus) ? 1 : 0))
