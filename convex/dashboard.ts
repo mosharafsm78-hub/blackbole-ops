@@ -190,7 +190,7 @@ export async function cached<T>(ctx: any, key: string, maxAgeMs: number, make: (
 /** Everything the dashboard shows, in one call (re-worked out at most every 5 minutes, shared by everyone). */
 export const overview = action({
   args: { from: v.number(), to: v.number() },
-  handler: async (ctx, { from, to }): Promise<any> => cached(ctx, `overview:${from}:${to}`, 5 * 60000, () => buildOverview(ctx, from, to)),
+  handler: async (ctx, { from, to }): Promise<any> => cached(ctx, `overview:${from}:${to}`, 60000, () => buildOverview(ctx, from, to)),
 })
 
 async function buildOverview(ctx: any, from: number, to: number): Promise<any> {
@@ -239,10 +239,10 @@ export const monthMoney = internalQuery({
   },
 })
 
-/** Month by month: orders, sales, delivered, returned, cancelled, delivery %, Pathao paid us (re-worked out at most every 2 hours). */
+/** Month by month: orders, sales, delivered, returned, cancelled, delivery %, Pathao paid us (re-worked out at most every minute). */
 export const monthly = action({
   args: { months: v.optional(v.number()) },
-  handler: async (ctx, { months = 6 }): Promise<any[]> => cached(ctx, `monthly-v2:${months}`, 2 * 3600000, () => buildMonthly(ctx, months)),
+  handler: async (ctx, { months = 6 }): Promise<any[]> => cached(ctx, `monthly-v3:${months}`, 60000, () => buildMonthly(ctx, months)),
 })
 
 async function buildMonthly(ctx: any, months: number): Promise<any[]> {
@@ -254,7 +254,7 @@ async function buildMonthly(ctx: any, months: number): Promise<any[]> {
     const out = new Map<string, any>()
     for (let i = 0; i < months; i++) {
       const k = new Date(Date.UTC(nowBD.getUTCFullYear(), nowBD.getUTCMonth() - (months - 1) + i, 1)).toISOString().slice(0, 7)
-      out.set(k, { month: k, orders: 0, sales: 0, items: 0, delivered: 0, deliveredValue: 0, returned: 0, returnedValue: 0, cancelled: 0, cancelledValue: 0, open: 0, pathaoPaid: 0, pathaoFees: 0 })
+      out.set(k, { month: k, orders: 0, sales: 0, items: 0, delivered: 0, deliveredValue: 0, returned: 0, returnedValue: 0, cancelled: 0, cancelledValue: 0, open: 0, stages: {} as Record<string, { n: number; v: number }>, pathaoPaid: 0, pathaoFees: 0 })
     }
     let cursor: string | null = null
     for (let i = 0; i < 200; i++) {
@@ -265,7 +265,7 @@ async function buildMonthly(ctx: any, months: number): Promise<any[]> {
         m.orders++; m.sales += r.total; m.items += r.items
         if (r.status === "delivered_due" || r.status === "delivered_paid") { m.delivered++; m.deliveredValue += r.total }
         else if (["pending_returned", "returned", "damaged"].includes(r.status)) { m.returned++; m.returnedValue += r.total }
-        else m.open++
+        else { m.open++; const g = (m.stages[r.status] ??= { n: 0, v: 0 }); g.n++; g.v += r.total }
       }
       if (res.isDone) break
       cursor = res.cursor
@@ -286,7 +286,7 @@ async function buildMonthlyFast(ctx: any, months: number): Promise<any[]> {
   const out = new Map<string, any>()
   for (let i = 0; i < months; i++) {
     const k = new Date(Date.UTC(nowBD.getUTCFullYear(), nowBD.getUTCMonth() - (months - 1) + i, 1)).toISOString().slice(0, 7)
-    out.set(k, { month: k, orders: 0, sales: 0, items: 0, delivered: 0, deliveredValue: 0, returned: 0, returnedValue: 0, cancelled: 0, cancelledValue: 0, open: 0, pathaoPaid: 0, pathaoFees: 0 })
+    out.set(k, { month: k, orders: 0, sales: 0, items: 0, delivered: 0, deliveredValue: 0, returned: 0, returnedValue: 0, cancelled: 0, cancelledValue: 0, open: 0, stages: {} as Record<string, { n: number; v: number }>, pathaoPaid: 0, pathaoFees: 0 })
   }
   const rows: any[] = await ctx.runQuery(internal.stats.days, { fromDay: bdDay(start), toDay: bdDay(Date.now()) })
   for (const r of rows) {
@@ -297,14 +297,14 @@ async function buildMonthlyFast(ctx: any, months: number): Promise<any[]> {
       m.orders += s.n; m.sales += s.v
       if (DELIVERED.includes(s.s)) { m.delivered += s.n; m.deliveredValue += s.v }
       else if (RETURNED.includes(s.s)) { m.returned += s.n; m.returnedValue += s.v }
-      else m.open += s.n
+      else { m.open += s.n; const g = (m.stages[s.s] ??= { n: 0, v: 0 }); g.n += s.n; g.v += s.v }
     }
   }
   const key = (t: number) => new Date(t + BD_OFFSET).toISOString().slice(0, 7)
   for (const i of await ctx.runQuery(internal.dashboard.monthMoney, { from: start })) {
     const m = out.get(key(i.at)); if (m) { m.pathaoPaid += i.paid; m.pathaoFees += i.fees }
   }
-  return [...out.values()].reverse().map((m) => ({ ...m, sales: Math.round(m.sales * 100) / 100, deliveredValue: Math.round(m.deliveredValue * 100) / 100, deliveryRate: m.delivered + m.returned ? Math.round((m.delivered / (m.delivered + m.returned)) * 100) : null }))
+  return [...out.values()].reverse().map((m) => ({ ...m, stages: Object.fromEntries(Object.entries(m.stages as Record<string, { n: number; v: number }>).map(([k, g]) => [k, { n: g.n, v: Math.round(g.v * 100) / 100 }])), sales: Math.round(m.sales * 100) / 100, deliveredValue: Math.round(m.deliveredValue * 100) / 100, deliveryRate: m.delivered + m.returned ? Math.round((m.delivered / (m.delivered + m.returned)) * 100) : null }))
 }
 
 // ---------- business insights: a few specific, numbers-backed problems + fixes, ranked by money impact ----------

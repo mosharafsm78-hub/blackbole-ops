@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { Fragment, useMemo, useState } from "react"
 import { Link, createFileRoute } from "@tanstack/react-router"
 import { useAction, useQuery } from "convex/react"
 import { useEffect } from "react"
@@ -44,7 +44,7 @@ function Dashboard() {
   const [range, setRange] = useState("30d")
   const days = RANGES.find((r) => r.key === range)!.days
   const { from, to } = useMemo(() => ({ from: startOfDayBD() - (days - 1) * 86400000, to: startOfDayBD() + 86400000 - 1 }), [days])
-  const [data] = usePolledAction(api.dashboard.overview, { from, to }, 5 * 60000)
+  const [data] = usePolledAction(api.dashboard.overview, { from, to }, 60000)
   const counts = useQuery(api.orders.counts)
   const urgency = useQuery(api.orders.urgency)
   const flagCounts = useQuery(api.accountability.openCounts)
@@ -420,8 +420,9 @@ function BirthdayRow({ c, open, onToggle }: { c: any; open: boolean; onToggle: (
 
 function MonthlySummary() {
   const [months, setMonths] = useState(6)
-  const [rows] = usePolledAction(api.dashboard.monthly, { months }, 15 * 60000)
+  const [rows] = usePolledAction(api.dashboard.monthly, { months }, 60000)
   const max = Math.max(1, ...(rows ?? []).map((r: any) => r.sales))
+  const [openM, setOpenM] = useState<string | null>(null)
   const fmtMonth = (k: string) => new Date(`${k}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" })
   return (
     <section className="rounded-xl border bg-card" data-testid="monthly-summary">
@@ -451,7 +452,8 @@ function MonthlySummary() {
             </thead>
             <tbody className="divide-y">
               {rows.map((r: any, i: number) => (
-                <tr key={r.month} className={cn(i === 0 && "bg-tone-violet-bg/30")}>
+                <Fragment key={r.month}>
+                <tr className={cn(i === 0 && "bg-tone-violet-bg/30")}>
                   <td className="whitespace-nowrap px-4 py-2.5 font-medium">{fmtMonth(r.month)}{i === 0 && <span className="ml-1.5 text-[10px] font-semibold uppercase text-tone-violet">so far</span>}</td>
                   <td className="px-3 py-2.5 text-right font-semibold tabular-nums">{r.orders}</td>
                   <td className="min-w-48 px-3 py-2.5">
@@ -463,7 +465,7 @@ function MonthlySummary() {
                   <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{r.orders ? taka(Math.round(r.sales / r.orders)) : "—"}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-tone-green">{r.delivered}<div className="text-[11px] text-muted-foreground">{taka(r.deliveredValue ?? 0)}</div></td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-tone-red">{r.returned}<div className="text-[11px] text-muted-foreground">{taka((r as any).returnedValue ?? 0)}</div></td>
-                  <td className="px-3 py-2.5 text-right tabular-nums text-tone-blue">{Math.max(0, r.orders - r.delivered - r.returned)}<div className="text-[11px] text-muted-foreground">{taka(Math.max(0, r.sales - (r.deliveredValue ?? 0) - ((r as any).returnedValue ?? 0)))}</div></td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-tone-blue"><button type="button" onClick={() => setOpenM(openM === r.month ? null : r.month)} aria-expanded={openM === r.month} className="rounded px-1 text-right hover:bg-accent" title="Click to see the stages">{r.orders - r.delivered - r.returned}<div className="text-[11px] text-muted-foreground">{taka(r.sales - (r.deliveredValue ?? 0) - ((r as any).returnedValue ?? 0))} {openM === r.month ? "▴" : "▾"}</div></button></td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{r.cancelled}<div className="text-[11px] text-muted-foreground">{taka((r as any).cancelledValue ?? 0)}</div></td>
                   <td className="px-3 py-2.5 text-right">
                     {r.deliveryRate === null ? <span className="text-muted-foreground">—</span> : (
@@ -471,6 +473,8 @@ function MonthlySummary() {
                     )}
                   </td>
                 </tr>
+                {openM === r.month && <tr><td colSpan={9} className="bg-muted/30 px-4 py-3"><StageBreakdown r={r} /></td></tr>}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -478,6 +482,35 @@ function MonthlySummary() {
         </div>
       )}
     </section>
+  )
+}
+
+const STAGES: [string, string][] = [["pre_order", "Pre-order"], ["pre_order_bd", "Pre-order (Bangladesh)"], ["pending", "Pending"], ["on_hold", "On hold"], ["approved", "Approved"], ["processing", "Processing"], ["ready_to_ship", "Ready to ship"], ["in_transit", "On the way (with courier)"]]
+/** Where this month's still-open orders are, stage by stage. Every number comes from the same orders as Sales, and the checks below say so. */
+function StageBreakdown({ r }: { r: any }) {
+  const st: Record<string, { n: number; v: number }> = r.stages ?? {}
+  const known = new Set(STAGES.map(([k]) => k))
+  const list = [...STAGES.map(([k, l]) => [k, l] as [string, string]), ...Object.keys(st).filter((k) => !known.has(k)).map((k) => [k, k] as [string, string])].filter(([k]) => st[k])
+  const totN = list.reduce((t, [k]) => t + st[k].n, 0)
+  const totV = Math.round(list.reduce((t, [k]) => t + st[k].v, 0) * 100) / 100
+  const openN = r.orders - r.delivered - r.returned
+  const openV = Math.round((r.sales - (r.deliveredValue ?? 0) - (r.returnedValue ?? 0)) * 100) / 100
+  const stagesOk = totN === openN && Math.abs(totV - openV) < 0.01
+  const sumV = Math.round(((r.deliveredValue ?? 0) + (r.returnedValue ?? 0) + totV) * 100) / 100
+  const salesOk = Math.abs(sumV - Math.round(r.sales * 100) / 100) < 0.01 && r.delivered + r.returned + totN === r.orders
+  return (
+    <div className="max-w-md text-sm" data-testid="stage-breakdown">
+      <div className="mb-1 text-xs font-semibold text-muted-foreground">Still open: where the orders are now</div>
+      <table className="w-full">
+        <tbody className="divide-y">
+          {list.map(([k, l]) => (<tr key={k}><td className="py-1">{l}</td><td className="py-1 text-right tabular-nums">{st[k].n}</td><td className="py-1 text-right tabular-nums text-muted-foreground">{taka(st[k].v)}</td></tr>))}
+          <tr className="font-semibold"><td className="py-1">Total in progress</td><td className="py-1 text-right tabular-nums">{totN}</td><td className="py-1 text-right tabular-nums">{taka(totV)}</td></tr>
+        </tbody>
+      </table>
+      <p className={cn("mt-2 text-xs font-medium", stagesOk && salesOk ? "text-tone-green" : "text-tone-red")}>
+        {stagesOk && salesOk ? "✓ Matches: Delivered + Returned + In progress = Sales" : `⚠ Does not match. Stages ${taka(totV)} vs In progress ${taka(openV)}; parts ${taka(sumV)} vs Sales ${taka(r.sales)} (difference ${taka(Math.abs(sumV - r.sales))})`}
+      </p>
+    </div>
   )
 }
 
