@@ -58,12 +58,14 @@ export const statsData = internalQuery({
     const returned = orders.filter((o) => ["pending_returned", "returned", "damaged"].includes(o.status)).length
     const cancelled = byStatus.cancelled ?? 0
     const resolved = delivered + returned
-    const approvedNow = orders.filter((o) => o.status === "approved")
+    // Approved in this period, whatever the order is now (packing, on the way, delivered...). Cancelled ones don't count.
+    const approvedIn = (await ctx.db.query("orders").withIndex("by_approved", (q) => q.gte("approvedAt", from).lte("approvedAt", to)).collect())
+      .filter((o) => !o.deletedAt && o.status !== "cancelled")
 
     return {
       holdToday: byStatus.on_hold ?? 0,
-      approvedToday: approvedNow.length,
-      approvedValue: approvedNow.reduce((t, o) => t + o.total, 0),
+      approvedToday: approvedIn.length,
+      approvedValue: approvedIn.reduce((t, o) => t + o.total, 0),
       returned,
       delivered,
       deliveredValue: orders.filter((o) => o.status === "delivered_due" || o.status === "delivered_paid").reduce((t, o) => t + o.total, 0),
