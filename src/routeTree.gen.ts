@@ -36,6 +36,7 @@ import { Route as AppPurchaseRouteImport } from './routes/_app/purchase'
 import { Route as AppPurchasesRouteImport } from './routes/_app/purchases'
 import { Route as AppReportsRouteImport } from './routes/_app/reports'
 import { Route as AppRequestsRouteImport } from './routes/_app/requests'
+import { Route as AppRequisitionsRouteImport } from './routes/_app/requisitions'
 import { Route as AppSatisfactionRouteImport } from './routes/_app/satisfaction'
 import { Route as AppScanRouteImport } from './routes/_app/scan'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
@@ -204,6 +205,11 @@ const AppReportsRoute = AppReportsRouteImport.update({
 const AppRequestsRoute = AppRequestsRouteImport.update({
   id: '/requests',
   path: '/requests',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppRequisitionsRoute = AppRequisitionsRouteImport.update({
+  id: '/requisitions',
+  path: '/requisitions',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSatisfactionRoute = AppSatisfactionRouteImport.update({
@@ -409,6 +415,7 @@ export interface FileRoutesByFullPath {
   '/purchases': typeof AppPurchasesRoute
   '/reports': typeof AppReportsRoute
   '/requests': typeof AppRequestsRoute
+  '/requisitions': typeof AppRequisitionsRoute
   '/satisfaction': typeof AppSatisfactionRoute
   '/scan': typeof AppScanRoute
   '/settings': typeof AppSettingsRoute
@@ -470,6 +477,7 @@ export interface FileRoutesByTo {
   '/purchases': typeof AppPurchasesRoute
   '/reports': typeof AppReportsRoute
   '/requests': typeof AppRequestsRoute
+  '/requisitions': typeof AppRequisitionsRoute
   '/satisfaction': typeof AppSatisfactionRoute
   '/scan': typeof AppScanRoute
   '/settings': typeof AppSettingsRoute
@@ -534,6 +542,7 @@ export interface FileRoutesById {
   '/_app/purchases': typeof AppPurchasesRoute
   '/_app/reports': typeof AppReportsRoute
   '/_app/requests': typeof AppRequestsRoute
+  '/_app/requisitions': typeof AppRequisitionsRoute
   '/_app/satisfaction': typeof AppSatisfactionRoute
   '/_app/scan': typeof AppScanRoute
   '/_app/settings': typeof AppSettingsRoute
@@ -600,6 +609,7 @@ export interface FileRouteTypes {
     | '/purchases'
     | '/reports'
     | '/requests'
+    | '/requisitions'
     | '/satisfaction'
     | '/scan'
     | '/settings'
@@ -661,6 +671,7 @@ export interface FileRouteTypes {
     | '/purchases'
     | '/reports'
     | '/requests'
+    | '/requisitions'
     | '/satisfaction'
     | '/scan'
     | '/settings'
@@ -724,6 +735,7 @@ export interface FileRouteTypes {
     | '/_app/purchases'
     | '/_app/reports'
     | '/_app/requests'
+    | '/_app/requisitions'
     | '/_app/satisfaction'
     | '/_app/scan'
     | '/_app/settings'
@@ -958,6 +970,13 @@ declare module '@tanstack/react-router' {
       path: '/requests'
       fullPath: '/requests'
       preLoaderRoute: typeof AppRequestsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/requisitions': {
+      id: '/_app/requisitions'
+      path: '/requisitions'
+      fullPath: '/requisitions'
+      preLoaderRoute: typeof AppRequisitionsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/satisfaction': {
@@ -1260,6 +1279,7 @@ interface AppRouteChildren {
   AppPurchasesRoute: typeof AppPurchasesRoute
   AppReportsRoute: typeof AppReportsRoute
   AppRequestsRoute: typeof AppRequestsRoute
+  AppRequisitionsRoute: typeof AppRequisitionsRoute
   AppSatisfactionRoute: typeof AppSatisfactionRoute
   AppScanRoute: typeof AppScanRoute
   AppSettingsRoute: typeof AppSettingsRoute
@@ -1317,6 +1337,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppPurchasesRoute: AppPurchasesRoute,
   AppReportsRoute: AppReportsRoute,
   AppRequestsRoute: AppRequestsRoute,
+  AppRequisitionsRoute: AppRequisitionsRoute,
   AppSatisfactionRoute: AppSatisfactionRoute,
   AppScanRoute: AppScanRoute,
   AppSettingsRoute: AppSettingsRoute,

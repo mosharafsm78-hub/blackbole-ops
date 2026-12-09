@@ -566,6 +566,32 @@ export default defineSchema({
 
   // Requests between logged-in team members ("Ijaab asks Rafi for an exchange", "Nuha asks Rumon for a live picture").
   // The person asked answers inside the request (text + photos); the asker is told when the answer is in.
+  // Product requisitions: the fulfillment team lists which products / sizes / pairs they need; the buyers (Saju, Mofazzal)
+  // see it, order from the supplier and mark it ordered, then received.
+  requisitions: defineTable({
+    number: v.number(),
+    fromStaffId: v.id("staff"),
+    fromName: v.string(),
+    urgency: v.string(), // normal | urgent
+    note: v.optional(v.string()),
+    lines: v.array(v.object({
+      variantId: v.id("variants"), productId: v.id("products"), sku: v.string(), name: v.string(), size: v.string(), qty: v.number(), imageUrl: v.optional(v.string()),
+      stockAtRequest: v.optional(v.number()),
+    })),
+    status: v.string(), // requested | ordered | received | cancelled
+    orderedByName: v.optional(v.string()),
+    orderedAt: v.optional(v.number()),
+    supplierNote: v.optional(v.string()),
+    eta: v.optional(v.string()),
+    receivedAt: v.optional(v.number()),
+    cancelledNote: v.optional(v.string()),
+    notes: v.array(v.object({ byName: v.string(), text: v.string(), at: v.number() })),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_number", ["number"])
+    .index("by_status", ["status", "createdAt"]),
+
   teamRequests: defineTable({
     kind: v.string(), // live_picture | exchange | question | other
     fromStaffId: v.id("staff"),

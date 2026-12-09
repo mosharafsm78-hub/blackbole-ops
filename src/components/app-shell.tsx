@@ -51,6 +51,7 @@ const NAV = [
   { to: "/website", label: "Website", icon: Globe, perm: "website.manage", alt: "settings.manage", color: "bg-tone-blue-bg text-tone-blue", group: "Stock" },
   { to: "/stock-check", label: "Stock check", icon: ClipboardCheck, perm: "inventory.adjust", color: "bg-tone-orange-bg text-tone-orange", group: "Stock" },
   { to: "/purchases", label: "Purchases & stock in", icon: PackagePlus, perm: "inventory.receive", color: "bg-tone-orange-bg text-tone-orange", group: "Stock" },
+  { to: "/requisitions", label: "Product requisition", icon: ClipboardCheck, perm: "orders.view", color: "bg-tone-orange-bg text-tone-orange", group: "Stock" },
   { to: "/outlet-stock", label: "Outlet stock", icon: Store, perm: "orders.view", color: "bg-tone-violet-bg text-tone-violet", group: "Stock" },
   { to: "/outlet-sales", label: "Sales · outlets", icon: Store, perm: "orders.view", color: "bg-tone-violet-bg text-tone-violet", group: "Stock" },
   { to: "/books", label: "Accounts book", icon: BookOpen, perm: "books.view", color: "bg-tone-teal-bg text-tone-teal", group: "Insights" },
