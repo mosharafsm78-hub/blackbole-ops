@@ -444,6 +444,7 @@ function MonthlySummary() {
                 <th className="px-3 py-2.5 text-right font-medium">Avg order</th>
                 <th className="px-3 py-2.5 text-right font-medium text-tone-green">Delivered</th>
                 <th className="px-3 py-2.5 text-right font-medium text-tone-red">Returned</th>
+                <th className="px-3 py-2.5 text-right font-medium text-tone-blue">In progress</th>
                 <th className="px-3 py-2.5 text-right font-medium">Cancelled</th>
                 <th className="px-3 py-2.5 text-right font-medium">Delivery %</th>
               </tr>
@@ -462,6 +463,7 @@ function MonthlySummary() {
                   <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{r.orders ? taka(Math.round(r.sales / r.orders)) : "—"}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-tone-green">{r.delivered}<div className="text-[11px] text-muted-foreground">{taka(r.deliveredValue ?? 0)}</div></td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-tone-red">{r.returned}<div className="text-[11px] text-muted-foreground">{taka((r as any).returnedValue ?? 0)}</div></td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-tone-blue">{Math.max(0, r.orders - r.delivered - r.returned)}<div className="text-[11px] text-muted-foreground">{taka(Math.max(0, r.sales - (r.deliveredValue ?? 0) - ((r as any).returnedValue ?? 0)))}</div></td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{r.cancelled}<div className="text-[11px] text-muted-foreground">{taka((r as any).cancelledValue ?? 0)}</div></td>
                   <td className="px-3 py-2.5 text-right">
                     {r.deliveryRate === null ? <span className="text-muted-foreground">—</span> : (
@@ -472,7 +474,7 @@ function MonthlySummary() {
               ))}
             </tbody>
           </table>
-          <p className="px-4 py-2 text-[11px] text-muted-foreground">Orders and sales exclude cancelled. Delivery % = delivered ÷ (delivered + returned).</p>
+          <p className="px-4 py-2 text-[11px] text-muted-foreground">Sales = Delivered + Returned + In progress (orders not yet delivered or returned). Cancelled is extra and not in Orders or Sales. Delivery % = delivered ÷ (delivered + returned).</p>
         </div>
       )}
     </section>
