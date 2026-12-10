@@ -81,6 +81,7 @@ export const list = query({
     }
     const allLocs = await ctx.db.query("locations").collect()
     const locs = new Map(allLocs.map((l) => [l._id as string, l.name]))
+    const isOutlet = new Map(allLocs.map((l) => [l._id as string, !!l.isOutlet]))
     const home = allLocs.find((l) => l.isDefault && l.active) ?? allLocs.find((l) => l.active && !l.noCourier) // where new test stock goes
     const out: CheckProduct[] = []
     for (const [pi, p] of scan.entries()) {
@@ -108,6 +109,8 @@ export const list = query({
       if (lines.length === 0) continue
       // Colour by colour, sizes small to large, so the two colours of one product read as two clean blocks.
       lines = labelColors(lines)
+      // Inside each colour: warehouses first, then outlets (sizes keep their order inside each group)
+      lines = [...lines].sort((a, b) => a.color.localeCompare(b.color) || Number(isOutlet.get(a.locationId as string) ?? false) - Number(isOutlet.get(b.locationId as string) ?? false) || a.locationName.localeCompare(b.locationName))
       if (filter !== "all" && !lines.some((l) => l.available > 0 || l.fake > 0)) continue // empty products only show under "All"
       const system = lines.reduce((t, l) => t + l.available, 0)
       const fake = lines.reduce((t, l) => t + l.fake, 0)
