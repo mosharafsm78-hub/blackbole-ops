@@ -1150,3 +1150,17 @@ export const setBookingMoney = mutation({
     return { products, variants, applied: apply }
   },
 })
+
+/** Public, no key: pairs ordered of ONE style in the last 90 days (worked out in the background by salesTick). Shown on the product page as social proof. */
+export const soldHttp = httpAction(async (ctx, req) => {
+  const H = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", "Cache-Control": "public, max-age=600" }
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: H })
+  const handle = (new URL(req.url).searchParams.get("handle") ?? "").slice(0, 120)
+  let pairs = 0
+  try {
+    const snap = await ctx.runQuery(internal.website.soldSnapshot, {})
+    pairs = Object.fromEntries(snap.pairs)[handle] ?? 0
+    if (!snap.at || Date.now() - snap.at > 6 * 60 * 60 * 1000) await ctx.scheduler.runAfter(0, internal.website.salesTick, {})
+  } catch { pairs = 0 }
+  return new Response(JSON.stringify({ handle, pairs, days: 90 }), { status: 200, headers: { ...H, "Content-Type": "application/json" } })
+})

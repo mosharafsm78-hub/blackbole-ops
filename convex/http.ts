@@ -9,7 +9,7 @@ import { handler as migrateHandler } from "./migrate"
 import { codLeadHttp } from "./checkouts"
 import { trackHttp } from "./visits"
 import { discount as marketingDiscount, orders as marketingOrders, product as marketingProduct, stock as marketingStock, target as marketingTarget } from "./marketingFeed"
-import { catalogHttp as websiteCatalog } from "./website"
+import { catalogHttp as websiteCatalog, soldHttp as websiteSold } from "./website"
 import { feedHttp as discountFeed, checkHttp as discountCheck } from "./discounts"
 import { statusHttp as orderStatus } from "./orderStatus"
 import { subscribeHttp } from "./subscribers"
@@ -51,6 +51,9 @@ http.route({ path: "/marketing/product", method: "GET", handler: marketingProduc
 http.route({ path: "/marketing/discount", method: "POST", handler: marketingDiscount })
 // Website build reads products + collections from here (same MARKETING_FEED_KEY)
 http.route({ path: "/website/catalog", method: "GET", handler: websiteCatalog })
+// Public: pairs ordered of one style (no key) for the product page
+http.route({ path: "/website/sold", method: "GET", handler: websiteSold })
+http.route({ path: "/website/sold", method: "OPTIONS", handler: websiteSold })
 // Website discount codes (same key): live list, and the one-per-customer check
 http.route({ path: "/website/discounts", method: "GET", handler: discountFeed })
 http.route({ path: "/website/discount-check", method: "GET", handler: discountCheck })
