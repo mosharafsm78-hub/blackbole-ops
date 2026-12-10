@@ -189,9 +189,7 @@ function Timing({ t }: { t: { from: number; to: number; hourly: boolean; trend: 
         {quiet && <div><b>Quietest daytime hour:</b> {hr(quiet.h)} ({quiet.orders} orders). Lower ad spend here, or use it for retargeting.</div>}
         {night > 0 && <div><b>Midnight to 6am:</b> {night} orders ({Math.round((night / t.orders) * 100)}%). Make sure the order page and COD confirmation work all night.</div>}
       </div>
-      <h3 className="mb-1 text-sm font-medium">{t.hourly ? "Orders hour by hour" : "Orders each day"}</h3>
-      <TrendChart trend={t.trend} hourly={t.hourly} />
-      <h3 className="mb-1 mt-5 text-sm font-medium">Orders by time of day (all days added together)</h3>
+      <h3 className="mb-1 text-sm font-medium">Orders by time of day (all days added together)</h3>
       <div className="flex items-end gap-1" style={{ height: 150 }}>
         {t.hours.map((x, h) => (
           <div key={h} className="flex h-full flex-1 flex-col justify-end" title={`${hr(h)} · ${x.orders} orders · Tk ${Math.round(x.sales).toLocaleString()}`}>
@@ -258,50 +256,4 @@ function Insights({ d }: { d: Sum }) {
 const fmtRange = (from: number, to: number) => {
   const f = ymdOf(from), e = ymdOf(to)
   return f === e ? `on ${f}` : `from ${f} to ${e}`
-}
-
-const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-const dLabel = (at: number) => { const dt = new Date(at + BD); return `${dt.getUTCDate()} ${MON[dt.getUTCMonth()]}` }
-
-function TrendChart({ trend, hourly }: { trend: { at: number; orders: number; sales: number }[]; hourly: boolean }) {
-  const maxRaw = Math.max(1, ...trend.map((x) => x.orders))
-  const step = maxRaw <= 10 ? 2 : maxRaw <= 40 ? 10 : maxRaw <= 100 ? 20 : 50
-  const max = Math.ceil(maxRaw / step) * step
-  const H = 160
-  const label = (at: number) => {
-    if (hourly) { const h = new Date(at + BD).getUTCHours(); return `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "am" : "pm"}` }
-    return dLabel(at)
-  }
-  const every = Math.max(1, Math.ceil(trend.length / 10))
-  const showNums = trend.length <= 31
-  const total = trend.reduce((a, x) => a + x.orders, 0)
-  const top = [...trend].sort((a, b) => b.orders - a.orders).slice(0, 3)
-  const avg = trend.length ? Math.round((total / trend.length) * 10) / 10 : 0
-  const ticks = Array.from({ length: max / step + 1 }, (_, i) => i * step)
-  return (
-    <div>
-      <div className="flex">
-        <div className="relative mr-2 w-8 shrink-0" style={{ height: H }}>
-          {ticks.map((t) => <div key={t} className="absolute right-0 -translate-y-1/2 text-[10px] tabular-nums text-muted-foreground" style={{ bottom: `${(t / max) * H}px`, transform: "translateY(50%)" }}>{t}</div>)}
-        </div>
-        <div className="relative flex-1">
-          {ticks.map((t) => <div key={t} className="absolute inset-x-0 border-t border-dashed border-border" style={{ bottom: `${(t / max) * H}px` }} />)}
-          <div className="relative flex items-end gap-px" style={{ height: H }}>
-            {trend.map((x, i) => (
-              <div key={i} className="flex h-full flex-1 flex-col justify-end" title={`${hourly ? dLabel(x.at) + ", " : ""}${label(x.at)}: ${x.orders} orders, Tk ${Math.round(x.sales).toLocaleString()}`}>
-                {showNums && x.orders > 0 && <div className="text-center text-[9px] tabular-nums text-muted-foreground">{x.orders}</div>}
-                <div className={cn("w-full rounded-t", x === top[0] ? "bg-tone-blue" : "bg-tone-green")} style={{ height: `${(x.orders / max) * (H - (showNums ? 12 : 0))}px` }} />
-              </div>
-            ))}
-          </div>
-          <div className="mt-1 flex gap-px">{trend.map((x, i) => <div key={i} className="relative flex-1 whitespace-nowrap text-[10px] text-muted-foreground">{i % every === 0 ? <span className="absolute left-0">{label(x.at)}</span> : null}</div>)}</div>
-          <div className="h-4" />
-        </div>
-      </div>
-      <p className="text-sm">
-        <b>Average:</b> {avg} orders per {hourly ? "hour" : "day"}. <b>Best:</b> {top.map((x) => `${hourly ? dLabel(x.at) + " " : ""}${label(x.at)} (${x.orders})`).join(", ")}.
-      </p>
-      <p className="text-xs text-muted-foreground">Each bar is one {hourly ? "hour" : "day"}. The number on the left is orders. The blue bar is the best one. Hover a bar for orders and sales.</p>
-    </div>
-  )
 }
