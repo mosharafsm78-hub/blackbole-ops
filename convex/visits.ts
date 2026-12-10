@@ -102,7 +102,7 @@ export const summary = query({
     const keys = new Map<string, { seen: number; total: number; buyTotal: number; buySeen: number; othTotal: number; othSeen: number }>()
     for (const r of rows) {
       for (const [k, ms] of Object.entries(r.sections)) {
-        if (ms < 1500) continue
+        if (ms < 1500 || /:(main|product)$/.test(k)) continue // wrappers that contain the other parts
         const e = keys.get(k) ?? { seen: 0, total: 0, buyTotal: 0, buySeen: 0, othTotal: 0, othSeen: 0 }
         e.seen++; e.total += ms
         if (r.orderedAt !== undefined) { e.buySeen++; e.buyTotal += ms } else { e.othSeen++; e.othTotal += ms }

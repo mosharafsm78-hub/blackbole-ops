@@ -225,8 +225,8 @@ function Insights({ d }: { d: Sum }) {
     if (bouncePct >= 40) out.push(`${bouncePct}% of visitors leave within 10 seconds on one page. The ad promise and the first screen they land on do not match well enough: test a new first photo or headline.`)
     const pdp = f("pdp"), size = f("size"), buy = f("cod_click") + f("adv_click")
     if (pdp >= 20 && size / pdp < 0.35) out.push(`Only ${Math.round((size / pdp) * 100)}% of people who open a product pick a size. Make the size picker more visible or add a "find my size" prompt higher up the page.`)
-    if (size >= 15 && buy / size < 0.4) out.push(`${Math.round((1 - buy / size) * 100)}% of people who pick a size never tap a buy button. Look at price, delivery charge and trust signals near the buttons.`)
-    if (f("cod_click") >= 10 && d.orders / f("cod_click") < 0.5) out.push(`Only ${Math.round((d.orders / f("cod_click")) * 100)}% of Cash on delivery taps become an order. The order form is losing people: shorten it or check it on phones.`)
+    if (size >= 15 && buy >= 5 && buy / size < 0.4) out.push(`${Math.round((1 - buy / size) * 100)}% of people who pick a size never tap a buy button. Look at price, delivery charge and trust signals near the buttons.`)
+    if (f("cod_click") >= 10 && d.orders > 0 && d.orders / f("cod_click") < 0.5) out.push(`Only ${Math.round((d.orders / f("cod_click")) * 100)}% of Cash on delivery taps become an order. The order form is losing people: shorten it or check it on phones.`)
   }
   const mob = d.devices.find((x) => x.key === "mobile"), desk = d.devices.find((x) => x.key === "desktop")
   if (mob && desk && mob.visits >= 30 && desk.visits >= 30) {
