@@ -211,16 +211,11 @@ export const soldPage = internalQuery({
     const page = await ctx.db.query("orders").withIndex("by_creation_time", (q) => q.gt("_creationTime", since)).paginate({ cursor, numItems: 150 })
     // lists, not objects: Convex return values allow at most 1024 fields per object
     const byVariant = new Map<string, number>()
-    const byVariantAll = new Map<string, number>() // every order placed, cancelled ones too (the product-page "ordered" count)
     for (const o of page.page) {
-      if (o.deletedAt) continue
-      for (const i of o.items) if (i.variantId) {
-        const k = i.variantId as string, q = i.qty || 1
-        byVariantAll.set(k, (byVariantAll.get(k) ?? 0) + q)
-        if (o.status !== "cancelled") byVariant.set(k, (byVariant.get(k) ?? 0) + q)
-      }
+      if (o.deletedAt || o.status === "cancelled") continue
+      for (const i of o.items) if (i.variantId) byVariant.set(i.variantId as string, (byVariant.get(i.variantId as string) ?? 0) + (i.qty || 1))
     }
-    return { pairs: [...byVariant], pairsAll: [...byVariantAll], cursor: page.continueCursor, done: page.isDone }
+    return { pairs: [...byVariant], cursor: page.continueCursor, done: page.isDone }
   },
 })
 
@@ -243,29 +238,13 @@ export const saveSold = internalMutation({
   handler: async (ctx, { pairs }) => { await setSetting(ctx, "websiteSold", { at: Date.now(), pairs }) },
 })
 
-export const saveSoldAll = internalMutation({
-  args: { pairs: v.array(v.array(v.union(v.string(), v.number()))) },
-  handler: async (ctx, { pairs }) => { await setSetting(ctx, "websiteSoldAll", { at: Date.now(), pairs }) },
-})
-
 /** Orders placed in the last 24 hours (cancelled ones included; deleted and exchange orders left out): store total + pairs per style. Small, read straight from the order list. */
 export const last24 = internalQuery({
   args: {},
   handler: async (ctx) => {
     const from = Date.now() - 24 * 3600000
     const rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", from)).take(5000)
-    const live = rows.filter((o) => !o.deletedAt && !o.isExchange)
-    const byVariant = new Map<string, number>()
-    for (const o of live) for (const i of o.items) if (i.variantId) byVariant.set(i.variantId as string, (byVariant.get(i.variantId as string) ?? 0) + (i.qty || 1))
-    const byHandle = new Map<string, number>()
-    for (const [vid, q] of byVariant) {
-      const vr = await ctx.db.get(vid as Id<"variants">)
-      if (!vr) continue
-      const pr = await ctx.db.get(((vr as any).web?.parent ?? vr.productId) as Id<"products">)
-      const h = pr && !(pr as any).deletedAt ? (pr as any).handle : null
-      if (h) byHandle.set(h, (byHandle.get(h) ?? 0) + q)
-    }
-    return { total: live.length, pairs: [...byHandle] as [string, number][] }
+    return { total: rows.filter((o) => !o.deletedAt && !o.isExchange).length }
   },
 })
 
@@ -284,19 +263,18 @@ export const refresh24 = internalAction({
   args: {},
   handler: async (ctx) => {
     const r = await ctx.runQuery(internal.website.last24, {})
-    await ctx.runMutation(internal.website.save24, { total: r.total, pairs: r.pairs })
+    await ctx.runMutation(internal.website.save24, { total: r.total })
   },
 })
 export const save24 = internalMutation({
-  args: { total: v.number(), pairs: v.array(v.array(v.union(v.string(), v.number()))) },
-  handler: async (ctx, a) => { await setSetting(ctx, "websiteSold24", { at: Date.now(), total: a.total, pairs: a.pairs }) },
+  args: { total: v.number() },
+  handler: async (ctx, a) => { await setSetting(ctx, "websiteSold24", { at: Date.now(), total: a.total }) },
 })
 export const read24 = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const x = await getSetting<{ at: number; total: number; pairs: [string, number][] }>(ctx, "websiteSold24")
-    const y = await getSetting<{ at: number; pairs: [string, number][] }>(ctx, "websiteSoldAll")
-    return { at: x?.at ?? 0, total: x?.total ?? 0, pairs24: Array.isArray(x?.pairs) ? x!.pairs : [], allAt: y?.at ?? 0, pairsAll: Array.isArray(y?.pairs) ? y!.pairs : [] }
+    const x = await getSetting<{ at: number; total: number }>(ctx, "websiteSold24")
+    return { at: x?.at ?? 0, total: x?.total ?? 0 }
   },
 })
 
@@ -306,22 +284,17 @@ export const salesTick = internalAction({
   handler: async (ctx) => {
     const since = Date.now() - 90 * 24 * 60 * 60 * 1000
     const byVariant = new Map<string, number>()
-    const byVariantAll = new Map<string, number>()
     let cursor: string | null = null
     for (let n = 0; n < 400; n++) {
-      const r: { pairs: [string, number][]; pairsAll: [string, number][]; cursor: string; done: boolean } = await ctx.runQuery(internal.website.soldPage, { since, cursor })
+      const r: { pairs: [string, number][]; cursor: string; done: boolean } = await ctx.runQuery(internal.website.soldPage, { since, cursor })
       for (const [k, q] of r.pairs) byVariant.set(k, (byVariant.get(k) ?? 0) + q)
-      for (const [k, q] of r.pairsAll) byVariantAll.set(k, (byVariantAll.get(k) ?? 0) + q)
       if (r.done) break
       cursor = r.cursor
     }
     const owner = new Map<string, string>(await ctx.runQuery(internal.website.soldOwners, {}))
     const byHandle = new Map<string, number>()
     for (const [vid, q] of byVariant) { const h = owner.get(vid); if (h) byHandle.set(h, (byHandle.get(h) ?? 0) + q) }
-    const allHandle = new Map<string, number>()
-    for (const [vid, q] of byVariantAll) { const h = owner.get(vid); if (h) allHandle.set(h, (allHandle.get(h) ?? 0) + q) }
     await ctx.runMutation(internal.website.saveSold, { pairs: [...byHandle] })
-    await ctx.runMutation(internal.website.saveSoldAll, { pairs: [...allHandle] })
   },
 })
 
@@ -1218,18 +1191,15 @@ export const setBookingMoney = mutation({
   },
 })
 
-/** Public, no key: orders placed in the last 24 hours (store-wide and for ONE style) and pairs of that style in the last 90 days. Cancelled orders count (the customer did order). Social proof on the product page. */
+/** Public, no key: orders placed in the last 24 hours, store-wide (cancelled ones count, the customer did order). Social proof on the product page. Reads one small saved number. */
 export const soldHttp = httpAction(async (ctx, req) => {
   const H = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", "Cache-Control": "public, max-age=120" }
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: H })
-  const handle = (new URL(req.url).searchParams.get("handle") ?? "").slice(0, 120)
-  let out = { handle, total24: 0, pairs24: 0, pairs90: 0, days: 90 }
+  let total24 = 0
   try {
     const d = await ctx.runQuery(internal.website.read24, {})
-    out = { handle, total24: d.total, pairs24: Object.fromEntries(d.pairs24)[handle] ?? 0, pairs90: Object.fromEntries(d.pairsAll)[handle] ?? 0, days: 90 }
+    total24 = d.total
     if (Date.now() - d.at > 5 * 60000 && (await ctx.runMutation(internal.website.claimTick, { key: "websiteSold24Lock", gapMs: 4 * 60000 }))) await ctx.scheduler.runAfter(0, internal.website.refresh24, {})
-    // the 90-day recount is heavy: ask for it at most once an hour, never one per visitor
-    if ((!d.allAt || Date.now() - d.allAt > 6 * 3600000) && (await ctx.runMutation(internal.website.claimTick, { key: "websiteSoldAllLock", gapMs: 3600000 }))) await ctx.scheduler.runAfter(0, internal.website.salesTick, {})
   } catch { /* shows nothing */ }
-  return new Response(JSON.stringify(out), { status: 200, headers: { ...H, "Content-Type": "application/json" } })
+  return new Response(JSON.stringify({ total24 }), { status: 200, headers: { ...H, "Content-Type": "application/json" } })
 })
