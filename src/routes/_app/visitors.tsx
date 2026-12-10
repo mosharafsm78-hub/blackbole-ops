@@ -14,7 +14,7 @@ export const Route = createFileRoute("/_app/visitors")({
   ),
 })
 
-const RANGES = [{ d: 1, label: "Today (24h)" }, { d: 7, label: "7 days" }, { d: 30, label: "30 days" }]
+const RANGES = [{ d: 1, label: "Today (24h)" }, { d: 7, label: "7 days" }, { d: 30, label: "30 days" }, { d: 90, label: "90 days" }]
 const PAGE_LABEL: Record<string, string> = { home: "Home page", product: "Product page", collection: "Collection", cart: "Cart", search: "Search", page: "Other pages", other: "Other" }
 
 function dur(s: number | null | undefined) {
@@ -27,6 +27,7 @@ const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 1000) / 10}%`
 function VisitorsPage() {
   const [days, setDays] = useState(7)
   const d = useQuery(api.visits.summary, { days })
+  const t = useQuery(api.visits.orderTiming, { days })
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       <PageHeader title="Visitor behavior" sub="Anonymous numbers from blackbole.top: how long people stay, where they spend time, and what they do before ordering. Counts start from the day tracking went live.">
@@ -36,6 +37,7 @@ function VisitorsPage() {
           ))}
         </div>
       </PageHeader>
+      {t ? <Timing t={t} /> : null}
       {d === undefined ? <Loading /> : d === null ? <Empty title="No access" /> : d.visits === 0 ? (
         <Empty title="No visits recorded yet">Data appears here a few minutes after the tracking script goes live on the website.</Empty>
       ) : (
@@ -128,6 +130,66 @@ function Breakdown({ title, rows }: { title: string; rows: { key: string; visits
         <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1">&nbsp;</th><th>Visits</th><th>Orders</th><th>Avg time</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.key} className="border-t"><td className="py-1 capitalize">{r.key}</td><td className="tabular-nums">{r.visits.toLocaleString()}</td><td className="tabular-nums">{r.orders}</td><td className="tabular-nums">{dur(r.avgSec)}</td></tr>)}</tbody>
       </table>
+    </section>
+  )
+}
+
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const hr = (h: number) => `${h % 12 === 0 ? 12 : h % 12}${h < 12 ? "am" : "pm"}`
+
+function Timing({ t }: { t: { days: number; orders: number; sales: number; hours: { orders: number; sales: number }[]; dows: { orders: number; sales: number }[]; grid: number[][] } }) {
+  if (t.orders === 0) return null
+  const maxH = Math.max(1, ...t.hours.map((x) => x.orders))
+  const maxD = Math.max(1, ...t.dows.map((x) => x.orders))
+  const maxG = Math.max(1, ...t.grid.flat())
+  const hoursRank = t.hours.map((x, h) => ({ h, ...x })).sort((a, b) => b.orders - a.orders)
+  const top3 = hoursRank.slice(0, 3)
+  const topShare = Math.round((top3.reduce((a, x) => a + x.orders, 0) / t.orders) * 100)
+  const quiet = [...t.hours.map((x, h) => ({ h, ...x }))].filter((x) => x.h >= 8).sort((a, b) => a.orders - b.orders)[0]
+  const dRank = t.dows.map((x, w) => ({ w, ...x })).sort((a, b) => b.orders - a.orders)
+  const night = t.hours.slice(0, 6).reduce((a, x) => a + x.orders, 0)
+  return (
+    <section className="rounded-lg border bg-card p-4">
+      <h2 className="font-semibold">When customers order (Bangladesh time)</h2>
+      <p className="mb-3 text-xs text-muted-foreground">All {t.orders.toLocaleString()} orders placed in the last {t.days} day{t.days > 1 ? "s" : ""}, Tk {Math.round(t.sales).toLocaleString()}. Exact, from every order in Ops.</p>
+      <div className="mb-4 space-y-1 rounded-md bg-muted/50 p-3 text-sm">
+        <div><b>Peak hours:</b> {top3.map((x) => `${hr(x.h)}–${hr((x.h + 1) % 24)} (${x.orders})`).join(", ")} bring {topShare}% of all orders. Put the most ad budget and your fastest confirmation calls here.</div>
+        <div><b>Best day:</b> {DAYS[dRank[0].w]} ({dRank[0].orders} orders). Slowest: {DAYS[dRank[dRank.length - 1].w]} ({dRank[dRank.length - 1].orders}).</div>
+        {quiet && <div><b>Quietest daytime hour:</b> {hr(quiet.h)} ({quiet.orders} orders). Lower ad spend here, or use it for retargeting.</div>}
+        {night > 0 && <div><b>Midnight to 6am:</b> {night} orders ({Math.round((night / t.orders) * 100)}%). Make sure the order page and COD confirmation work all night.</div>}
+      </div>
+      <h3 className="mb-1 text-sm font-medium">Orders by hour</h3>
+      <div className="flex h-28 items-end gap-1">
+        {t.hours.map((x, h) => (
+          <div key={h} className="flex flex-1 flex-col items-center gap-1" title={`${hr(h)} · ${x.orders} orders · Tk ${Math.round(x.sales).toLocaleString()}`}>
+            <div className="text-[9px] tabular-nums text-muted-foreground">{x.orders || ""}</div>
+            <div className="w-full rounded-t bg-tone-green" style={{ height: `${Math.max(2, (x.orders / maxH) * 100)}%` }} />
+            <span className="text-[10px] text-muted-foreground">{h}</span>
+          </div>
+        ))}
+      </div>
+      <h3 className="mb-1 mt-4 text-sm font-medium">Orders by day</h3>
+      <div className="space-y-1">
+        {t.dows.map((x, w) => (
+          <div key={w} className="flex items-center gap-2 text-sm">
+            <div className="w-24 shrink-0">{DAYS[w]}</div>
+            <div className="h-4 flex-1 overflow-hidden rounded bg-muted"><div className="h-full rounded bg-tone-blue" style={{ width: `${(x.orders / maxD) * 100}%` }} /></div>
+            <div className="w-32 shrink-0 text-right tabular-nums">{x.orders} <span className="text-muted-foreground">· Tk {Math.round(x.sales).toLocaleString()}</span></div>
+          </div>
+        ))}
+      </div>
+      <h3 className="mb-1 mt-4 text-sm font-medium">Day × hour map</h3>
+      <div className="overflow-x-auto">
+        <div className="min-w-[560px]">
+          <div className="ml-12 flex">{Array.from({ length: 24 }, (_, h) => <div key={h} className="flex-1 text-center text-[9px] text-muted-foreground">{h}</div>)}</div>
+          {t.grid.map((row, w) => (
+            <div key={w} className="flex items-center">
+              <div className="w-12 shrink-0 text-[11px] text-muted-foreground">{DAYS[w].slice(0, 3)}</div>
+              {row.map((n, h) => <div key={h} className="m-px h-5 flex-1 rounded-sm bg-tone-green" style={{ opacity: n ? 0.15 + 0.85 * (n / maxG) : 0.05 }} title={`${DAYS[w]} ${hr(h)} · ${n} orders`} />)}
+            </div>
+          ))}
+        </div>
+      </div>
     </section>
   )
 }

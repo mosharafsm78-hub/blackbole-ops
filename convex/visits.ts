@@ -146,3 +146,27 @@ export const summary = query({
     }
   },
 })
+
+/** When customers really order: every order in Ops (not only tracked visits), by Bangladesh hour and weekday. Exact. */
+export const orderTiming = query({
+  args: { days: v.number() },
+  handler: async (ctx, { days }) => {
+    const s = await currentStaff(ctx)
+    if (!s || !hasPerm(s.perms, "orders.view")) return null
+    const d = Math.max(1, Math.min(180, days))
+    const since = Date.now() - d * 24 * H
+    const rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", since)).take(40000)
+    const live = rows.filter((o) => !o.deletedAt && !o.isExchange)
+    const hours = Array.from({ length: 24 }, () => ({ orders: 0, sales: 0 }))
+    const dows = Array.from({ length: 7 }, () => ({ orders: 0, sales: 0 })) // 0 = Sunday
+    const grid = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0))
+    for (const o of live) {
+      const t = new Date(o.createdAt + 6 * H) // Bangladesh time (UTC+6)
+      const h = t.getUTCHours(), w = t.getUTCDay()
+      hours[h].orders++; hours[h].sales += o.total
+      dows[w].orders++; dows[w].sales += o.total
+      grid[w][h]++
+    }
+    return { days: d, orders: live.length, sales: live.reduce((a, o) => a + o.total, 0), hours, dows, grid }
+  },
+})
