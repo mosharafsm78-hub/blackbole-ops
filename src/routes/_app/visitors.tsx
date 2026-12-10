@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useQuery } from "convex/react"
 import { api } from "@/convex/_generated/api"
@@ -14,7 +14,11 @@ export const Route = createFileRoute("/_app/visitors")({
   ),
 })
 
-const RANGES = [{ d: 1, label: "Today (24h)" }, { d: 7, label: "7 days" }, { d: 30, label: "30 days" }, { d: 90, label: "90 days" }]
+const RANGES = [{ d: 1, label: "Last 24 hours" }, { d: 7, label: "7 days" }, { d: 30, label: "30 days" }, { d: 90, label: "90 days" }]
+const BD = 6 * 3600000
+/** Bangladesh midnight (as a real timestamp) for a yyyy-mm-dd date */
+const dayStart = (ymd: string) => new Date(`${ymd}T00:00:00Z`).getTime() - BD
+const ymdOf = (ms: number) => new Date(ms + BD).toISOString().slice(0, 10)
 const PAGE_LABEL: Record<string, string> = { home: "Home page", product: "Product page", collection: "Collection", cart: "Cart", search: "Search", page: "Other pages", other: "Other" }
 
 function dur(s: number | null | undefined) {
@@ -25,16 +29,34 @@ function dur(s: number | null | undefined) {
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 1000) / 10}%` : "–")
 
 function VisitorsPage() {
-  const [days, setDays] = useState(7)
-  const d = useQuery(api.visits.summary, { days })
-  const t = useQuery(api.visits.orderTiming, { days })
+  const [days, setDays] = useState<number | "custom">(7)
+  const [cFrom, setCFrom] = useState(() => ymdOf(Date.now() - 6 * 86400000))
+  const [cTo, setCTo] = useState(() => ymdOf(Date.now()))
+  const range = useMemo(() => {
+    const now = Math.floor(Date.now() / 60000) * 60000
+    if (days === "custom") {
+      const f = dayStart(cFrom), e = Math.min(dayStart(cTo) + 86400000 - 1, now)
+      return e > f ? { from: f, to: e } : { from: f, to: f + 86400000 - 1 }
+    }
+    return { from: now - days * 86400000, to: now }
+  }, [days, cFrom, cTo])
+  const d = useQuery(api.visits.summary, range)
+  const t = useQuery(api.visits.orderTiming, range)
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       <PageHeader title="Visitor behavior" sub="Anonymous numbers from blackbole.top: how long people stay, where they spend time, and what they do before ordering. Counts start from the day tracking went live.">
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {RANGES.map((r) => (
             <button key={r.d} onClick={() => setDays(r.d)} className={cn("rounded-full border px-3 py-1 text-sm font-medium", days === r.d ? "border-foreground bg-foreground text-background" : "hover:bg-muted")}>{r.label}</button>
           ))}
+          <button onClick={() => setDays("custom")} className={cn("rounded-full border px-3 py-1 text-sm font-medium", days === "custom" ? "border-foreground bg-foreground text-background" : "hover:bg-muted")}>Custom dates</button>
+          {days === "custom" && (
+            <span className="flex items-center gap-1.5 text-sm">
+              <input type="date" value={cFrom} max={cTo} onChange={(e) => e.target.value && setCFrom(e.target.value)} className="rounded-md border bg-background px-2 py-1" />
+              to
+              <input type="date" value={cTo} min={cFrom} max={ymdOf(Date.now())} onChange={(e) => e.target.value && setCTo(e.target.value)} className="rounded-md border bg-background px-2 py-1" />
+            </span>
+          )}
         </div>
       </PageHeader>
       {t ? <Timing t={t} /> : null}
@@ -108,14 +130,23 @@ function VisitorsPage() {
           </section>
 
           <section className="rounded-lg border bg-card p-4">
-            <h2 className="font-semibold">Best hours (Bangladesh time)</h2>
-            <div className="mt-3 flex h-28 items-end gap-1">
-              {d.byHour.map((h, i) => {
-                const max = Math.max(1, ...d.byHour.map((x) => x.visits))
-                return <div key={i} className="flex flex-1 flex-col items-center gap-1" title={`${i}:00 · ${h.visits} visits · ${h.orders} orders`}><div className={cn("w-full rounded-t", h.orders ? "bg-tone-green" : "bg-tone-blue")} style={{ height: `${Math.max(2, (h.visits / max) * 100)}%` }} /><span className="text-[10px] text-muted-foreground">{i}</span></div>
-              })}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">Green hours had at least one order.</p>
+            <h2 className="font-semibold">Visits by time of day (Bangladesh time)</h2>
+            <p className="mb-2 text-xs text-muted-foreground">Blue = visits. Green = at least one tracked order in that hour.</p>
+            {(() => {
+              const max = Math.max(1, ...d.byHour.map((x) => x.visits))
+              return (
+                <>
+                  <div className="flex items-end gap-1" style={{ height: 130 }}>
+                    {d.byHour.map((h, i) => (
+                      <div key={i} className="flex h-full flex-1 flex-col justify-end" title={`${i % 12 === 0 ? 12 : i % 12} ${i < 12 ? "am" : "pm"} · ${h.visits} visits · ${h.orders} orders`}>
+                        <div className={cn("w-full rounded-t", h.orders ? "bg-tone-green" : "bg-tone-blue")} style={{ height: `${Math.max(2, (h.visits / max) * 115)}px` }} />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex gap-1">{d.byHour.map((_, i) => <div key={i} className="flex-1 text-center text-[9px] leading-tight text-muted-foreground">{i % 12 === 0 ? 12 : i % 12}<br />{i < 12 ? "am" : "pm"}</div>)}</div>
+                </>
+              )
+            })()}
           </section>
         </>
       )}
@@ -136,9 +167,9 @@ function Breakdown({ title, rows }: { title: string; rows: { key: string; visits
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-const hr = (h: number) => `${h % 12 === 0 ? 12 : h % 12}${h < 12 ? "am" : "pm"}`
+const hr = (h: number) => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "am" : "pm"}`
 
-function Timing({ t }: { t: { days: number; orders: number; sales: number; hours: { orders: number; sales: number }[]; dows: { orders: number; sales: number }[]; grid: number[][] } }) {
+function Timing({ t }: { t: { from: number; to: number; hourly: boolean; trend: { at: number; orders: number; sales: number }[]; orders: number; sales: number; hours: { orders: number; sales: number }[]; dows: { orders: number; sales: number }[]; grid: number[][] } }) {
   if (t.orders === 0) return null
   const maxH = Math.max(1, ...t.hours.map((x) => x.orders))
   const maxD = Math.max(1, ...t.dows.map((x) => x.orders))
@@ -151,23 +182,25 @@ function Timing({ t }: { t: { days: number; orders: number; sales: number; hours
   return (
     <section className="rounded-lg border bg-card p-4">
       <h2 className="font-semibold">When customers order (Bangladesh time)</h2>
-      <p className="mb-3 text-xs text-muted-foreground">All {t.orders.toLocaleString()} orders placed in the last {t.days} day{t.days > 1 ? "s" : ""}, Tk {Math.round(t.sales).toLocaleString()}. Exact, from every order in Ops.</p>
+      <p className="mb-3 text-xs text-muted-foreground">All {t.orders.toLocaleString()} orders placed {fmtRange(t.from, t.to)}, Tk {Math.round(t.sales).toLocaleString()}. Exact, from every order in Ops.</p>
       <div className="mb-4 space-y-1 rounded-md bg-muted/50 p-3 text-sm">
         <div><b>Peak hours:</b> {top3.map((x) => `${hr(x.h)}–${hr((x.h + 1) % 24)} (${x.orders})`).join(", ")} bring {topShare}% of all orders. Put the most ad budget and your fastest confirmation calls here.</div>
         <div><b>Best day:</b> {DAYS[dRank[0].w]} ({dRank[0].orders} orders). Slowest: {DAYS[dRank[dRank.length - 1].w]} ({dRank[dRank.length - 1].orders}).</div>
         {quiet && <div><b>Quietest daytime hour:</b> {hr(quiet.h)} ({quiet.orders} orders). Lower ad spend here, or use it for retargeting.</div>}
         {night > 0 && <div><b>Midnight to 6am:</b> {night} orders ({Math.round((night / t.orders) * 100)}%). Make sure the order page and COD confirmation work all night.</div>}
       </div>
-      <h3 className="mb-1 text-sm font-medium">Orders by hour</h3>
-      <div className="flex h-28 items-end gap-1">
+      <h3 className="mb-1 text-sm font-medium">{t.hourly ? "Orders hour by hour" : "Orders each day"}</h3>
+      <TrendChart trend={t.trend} hourly={t.hourly} />
+      <h3 className="mb-1 mt-5 text-sm font-medium">Orders by time of day (all days added together)</h3>
+      <div className="flex items-end gap-1" style={{ height: 150 }}>
         {t.hours.map((x, h) => (
-          <div key={h} className="flex flex-1 flex-col items-center gap-1" title={`${hr(h)} · ${x.orders} orders · Tk ${Math.round(x.sales).toLocaleString()}`}>
-            <div className="text-[9px] tabular-nums text-muted-foreground">{x.orders || ""}</div>
-            <div className="w-full rounded-t bg-tone-green" style={{ height: `${Math.max(2, (x.orders / maxH) * 100)}%` }} />
-            <span className="text-[10px] text-muted-foreground">{h}</span>
+          <div key={h} className="flex h-full flex-1 flex-col justify-end" title={`${hr(h)} · ${x.orders} orders · Tk ${Math.round(x.sales).toLocaleString()}`}>
+            <div className="text-center text-[9px] tabular-nums text-muted-foreground">{x.orders || ""}</div>
+            <div className={cn("w-full rounded-t", x.orders === maxH ? "bg-tone-green" : "bg-tone-blue")} style={{ height: `${Math.max(2, (x.orders / maxH) * 110)}px` }} />
           </div>
         ))}
       </div>
+      <div className="flex gap-1">{t.hours.map((_, h) => <div key={h} className="flex-1 text-center text-[9px] leading-tight text-muted-foreground">{h % 12 === 0 ? 12 : h % 12}<br />{h < 12 ? "am" : "pm"}</div>)}</div>
       <h3 className="mb-1 mt-4 text-sm font-medium">Orders by day</h3>
       <div className="space-y-1">
         {t.dows.map((x, w) => (
@@ -219,5 +252,33 @@ function Insights({ d }: { d: Sum }) {
       <p className="mb-2 text-xs text-muted-foreground">Worked out automatically from the numbers below. Only shown when there are enough visits to trust it.</p>
       <ul className="list-disc space-y-1.5 pl-5 text-sm">{out.slice(0, 7).map((x, i) => <li key={i}>{x}</li>)}</ul>
     </section>
+  )
+}
+
+const fmtRange = (from: number, to: number) => {
+  const f = ymdOf(from), e = ymdOf(to)
+  return f === e ? `on ${f}` : `from ${f} to ${e}`
+}
+
+function TrendChart({ trend, hourly }: { trend: { at: number; orders: number; sales: number }[]; hourly: boolean }) {
+  const max = Math.max(1, ...trend.map((x) => x.orders))
+  const label = (at: number) => {
+    const dt = new Date(at + BD)
+    if (hourly) { const h = dt.getUTCHours(); return `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "am" : "pm"}` }
+    return dt.toISOString().slice(5, 10)
+  }
+  const every = Math.max(1, Math.ceil(trend.length / 12))
+  return (
+    <div>
+      <div className="flex items-end gap-px" style={{ height: 150 }}>
+        {trend.map((x, i) => (
+          <div key={i} className="flex h-full flex-1 flex-col justify-end" title={`${hourly ? ymdOf(x.at) + " " : ""}${label(x.at)} · ${x.orders} orders · Tk ${Math.round(x.sales).toLocaleString()}`}>
+            <div className="w-full rounded-t bg-tone-green" style={{ height: `${Math.max(x.orders ? 3 : 1, (x.orders / max) * 140)}px` }} />
+          </div>
+        ))}
+      </div>
+      <div className="mt-1 flex gap-px">{trend.map((x, i) => <div key={i} className="flex-1 text-center text-[9px] text-muted-foreground">{i % every === 0 ? label(x.at) : ""}</div>)}</div>
+      <p className="mt-1 text-xs text-muted-foreground">Peak: {Math.max(...trend.map((x) => x.orders))} orders in one {hourly ? "hour" : "day"}. Hover a bar for the exact number.</p>
+    </div>
   )
 }

@@ -82,12 +82,11 @@ const SEC_LABEL: Record<string, string> = {
 }
 
 export const summary = query({
-  args: { days: v.number() },
-  handler: async (ctx, { days }) => {
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, { from, to }) => {
     const s = await currentStaff(ctx)
     if (!s || !hasPerm(s.perms, "orders.view")) return null
-    const since = Date.now() - Math.max(1, Math.min(90, days)) * 24 * H
-    const rows = await ctx.db.query("visitSessions").withIndex("by_startedAt", (q) => q.gte("startedAt", since)).take(30000)
+    const rows = await ctx.db.query("visitSessions").withIndex("by_startedAt", (q) => q.gte("startedAt", from).lte("startedAt", to)).take(30000)
     const n = rows.length
     const sec = (ms: number) => Math.round(ms / 1000)
     const avg = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0)
@@ -130,7 +129,7 @@ export const summary = query({
     for (const r of rows) { const h = (new Date(r.startedAt + 6 * H).getUTCHours()); byHour[h].visits++; if (r.orderedAt !== undefined) byHour[h].orders++ } // Bangladesh time (UTC+6)
 
     return {
-      days, visits: n, bounced: rows.filter(bounced).length, engaged: real.length,
+      visits: n, bounced: rows.filter(bounced).length, engaged: real.length,
       avgSec: sec(avg(rows.map((r) => r.activeMs))), medianSec: sec(med(rows.map((r) => r.activeMs))),
       avgEngagedSec: sec(avg(real.map((r) => r.activeMs))),
       orders: buyers.length, orderValue: buyers.reduce((a, r) => a + (r.orderValue ?? 0), 0),
@@ -149,13 +148,11 @@ export const summary = query({
 
 /** When customers really order: every order in Ops (not only tracked visits), by Bangladesh hour and weekday. Exact. */
 export const orderTiming = query({
-  args: { days: v.number() },
-  handler: async (ctx, { days }) => {
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, { from, to }) => {
     const s = await currentStaff(ctx)
     if (!s || !hasPerm(s.perms, "orders.view")) return null
-    const d = Math.max(1, Math.min(180, days))
-    const since = Date.now() - d * 24 * H
-    const rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", since)).take(40000)
+    const rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", from).lte("createdAt", to)).take(40000)
     const live = rows.filter((o) => !o.deletedAt && !o.isExchange)
     const hours = Array.from({ length: 24 }, () => ({ orders: 0, sales: 0 }))
     const dows = Array.from({ length: 7 }, () => ({ orders: 0, sales: 0 })) // 0 = Sunday
@@ -167,6 +164,14 @@ export const orderTiming = query({
       dows[w].orders++; dows[w].sales += o.total
       grid[w][h]++
     }
-    return { days: d, orders: live.length, sales: live.reduce((a, o) => a + o.total, 0), hours, dows, grid }
+    // trend: per hour when the period is 2 days or less, otherwise per day (Bangladesh time)
+    const hourly = to - from <= 2 * 24 * H + 1
+    const step = hourly ? H : 24 * H
+    const bd = (ms: number) => ms + 6 * H
+    const start = Math.floor(bd(from) / step) * step
+    const nb = Math.min(400, Math.floor((bd(to) - start) / step) + 1)
+    const trend = Array.from({ length: nb }, (_, i) => ({ at: start + i * step - 6 * H, orders: 0, sales: 0 }))
+    for (const o of live) { const i = Math.floor((bd(o.createdAt) - start) / step); if (trend[i]) { trend[i].orders++; trend[i].sales += o.total } }
+    return { from, to, hourly, trend, orders: live.length, sales: live.reduce((a, o) => a + o.total, 0), hours, dows, grid }
   },
 })
