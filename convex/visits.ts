@@ -22,7 +22,7 @@ function rec(x: unknown, maxKeys: number, maxVal: number): Record<string, number
 export const upsert = internalMutation({
   args: { d: v.any() },
   handler: async (ctx, { d }) => {
-    const sid = str(d.sid, 40)
+    const sid = str(d.sid ?? d.id, 40)
     if (sid.length < 8) return
     const now = Date.now()
     const t0 = Math.min(now, Math.max(now - 12 * H, num(d.t0, 4e12)))
