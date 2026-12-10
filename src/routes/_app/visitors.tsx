@@ -260,25 +260,48 @@ const fmtRange = (from: number, to: number) => {
   return f === e ? `on ${f}` : `from ${f} to ${e}`
 }
 
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const dLabel = (at: number) => { const dt = new Date(at + BD); return `${dt.getUTCDate()} ${MON[dt.getUTCMonth()]}` }
+
 function TrendChart({ trend, hourly }: { trend: { at: number; orders: number; sales: number }[]; hourly: boolean }) {
-  const max = Math.max(1, ...trend.map((x) => x.orders))
+  const maxRaw = Math.max(1, ...trend.map((x) => x.orders))
+  const step = maxRaw <= 10 ? 2 : maxRaw <= 40 ? 10 : maxRaw <= 100 ? 20 : 50
+  const max = Math.ceil(maxRaw / step) * step
+  const H = 160
   const label = (at: number) => {
-    const dt = new Date(at + BD)
-    if (hourly) { const h = dt.getUTCHours(); return `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "am" : "pm"}` }
-    return dt.toISOString().slice(5, 10)
+    if (hourly) { const h = new Date(at + BD).getUTCHours(); return `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "am" : "pm"}` }
+    return dLabel(at)
   }
-  const every = Math.max(1, Math.ceil(trend.length / 12))
+  const every = Math.max(1, Math.ceil(trend.length / 10))
+  const showNums = trend.length <= 31
+  const total = trend.reduce((a, x) => a + x.orders, 0)
+  const top = [...trend].sort((a, b) => b.orders - a.orders).slice(0, 3)
+  const avg = trend.length ? Math.round((total / trend.length) * 10) / 10 : 0
+  const ticks = Array.from({ length: max / step + 1 }, (_, i) => i * step)
   return (
     <div>
-      <div className="flex items-end gap-px" style={{ height: 150 }}>
-        {trend.map((x, i) => (
-          <div key={i} className="flex h-full flex-1 flex-col justify-end" title={`${hourly ? ymdOf(x.at) + " " : ""}${label(x.at)} · ${x.orders} orders · Tk ${Math.round(x.sales).toLocaleString()}`}>
-            <div className="w-full rounded-t bg-tone-green" style={{ height: `${Math.max(x.orders ? 3 : 1, (x.orders / max) * 140)}px` }} />
+      <div className="flex">
+        <div className="relative mr-2 w-8 shrink-0" style={{ height: H }}>
+          {ticks.map((t) => <div key={t} className="absolute right-0 -translate-y-1/2 text-[10px] tabular-nums text-muted-foreground" style={{ bottom: `${(t / max) * H}px`, transform: "translateY(50%)" }}>{t}</div>)}
+        </div>
+        <div className="relative flex-1">
+          {ticks.map((t) => <div key={t} className="absolute inset-x-0 border-t border-dashed border-border" style={{ bottom: `${(t / max) * H}px` }} />)}
+          <div className="relative flex items-end gap-px" style={{ height: H }}>
+            {trend.map((x, i) => (
+              <div key={i} className="flex h-full flex-1 flex-col justify-end" title={`${hourly ? dLabel(x.at) + ", " : ""}${label(x.at)}: ${x.orders} orders, Tk ${Math.round(x.sales).toLocaleString()}`}>
+                {showNums && x.orders > 0 && <div className="text-center text-[9px] tabular-nums text-muted-foreground">{x.orders}</div>}
+                <div className={cn("w-full rounded-t", x === top[0] ? "bg-tone-blue" : "bg-tone-green")} style={{ height: `${(x.orders / max) * (H - (showNums ? 12 : 0))}px` }} />
+              </div>
+            ))}
           </div>
-        ))}
+          <div className="mt-1 flex gap-px">{trend.map((x, i) => <div key={i} className="relative flex-1 whitespace-nowrap text-[10px] text-muted-foreground">{i % every === 0 ? <span className="absolute left-0">{label(x.at)}</span> : null}</div>)}</div>
+          <div className="h-4" />
+        </div>
       </div>
-      <div className="mt-1 flex gap-px">{trend.map((x, i) => <div key={i} className="flex-1 text-center text-[9px] text-muted-foreground">{i % every === 0 ? label(x.at) : ""}</div>)}</div>
-      <p className="mt-1 text-xs text-muted-foreground">Peak: {Math.max(...trend.map((x) => x.orders))} orders in one {hourly ? "hour" : "day"}. Hover a bar for the exact number.</p>
+      <p className="text-sm">
+        <b>Average:</b> {avg} orders per {hourly ? "hour" : "day"}. <b>Best:</b> {top.map((x) => `${hourly ? dLabel(x.at) + " " : ""}${label(x.at)} (${x.orders})`).join(", ")}.
+      </p>
+      <p className="text-xs text-muted-foreground">Each bar is one {hourly ? "hour" : "day"}. The number on the left is orders. The blue bar is the best one. Hover a bar for orders and sales.</p>
     </div>
   )
 }
