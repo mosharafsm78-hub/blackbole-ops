@@ -142,7 +142,6 @@ function Timing({ t }: { t: { days: number; orders: number; sales: number; hours
   if (t.orders === 0) return null
   const maxH = Math.max(1, ...t.hours.map((x) => x.orders))
   const maxD = Math.max(1, ...t.dows.map((x) => x.orders))
-  const maxG = Math.max(1, ...t.grid.flat())
   const hoursRank = t.hours.map((x, h) => ({ h, ...x })).sort((a, b) => b.orders - a.orders)
   const top3 = hoursRank.slice(0, 3)
   const topShare = Math.round((top3.reduce((a, x) => a + x.orders, 0) / t.orders) * 100)
@@ -178,18 +177,6 @@ function Timing({ t }: { t: { days: number; orders: number; sales: number; hours
             <div className="w-32 shrink-0 text-right tabular-nums">{x.orders} <span className="text-muted-foreground">· Tk {Math.round(x.sales).toLocaleString()}</span></div>
           </div>
         ))}
-      </div>
-      <h3 className="mb-1 mt-4 text-sm font-medium">Day × hour map</h3>
-      <div className="overflow-x-auto">
-        <div className="min-w-[560px]">
-          <div className="ml-12 flex">{Array.from({ length: 24 }, (_, h) => <div key={h} className="flex-1 text-center text-[9px] text-muted-foreground">{h}</div>)}</div>
-          {t.grid.map((row, w) => (
-            <div key={w} className="flex items-center">
-              <div className="w-12 shrink-0 text-[11px] text-muted-foreground">{DAYS[w].slice(0, 3)}</div>
-              {row.map((n, h) => <div key={h} className="m-px h-5 flex-1 rounded-sm bg-tone-green" style={{ opacity: n ? 0.15 + 0.85 * (n / maxG) : 0.05 }} title={`${DAYS[w]} ${hr(h)} · ${n} orders`} />)}
-            </div>
-          ))}
-        </div>
       </div>
     </section>
   )
