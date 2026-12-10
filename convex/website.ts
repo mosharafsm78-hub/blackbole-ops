@@ -269,6 +269,17 @@ export const last24 = internalQuery({
   },
 })
 
+/** true for the first caller in each gap; everyone else gets false (stops one background job per visitor) */
+export const claimTick = internalMutation({
+  args: { key: v.string(), gapMs: v.number() },
+  handler: async (ctx, { key, gapMs }) => {
+    const x = await getSetting<{ at: number }>(ctx, key)
+    if (x && Date.now() - x.at < gapMs) return false
+    await setSetting(ctx, key, { at: Date.now() })
+    return true
+  },
+})
+
 export const refresh24 = internalAction({
   args: {},
   handler: async (ctx) => {
@@ -1216,8 +1227,9 @@ export const soldHttp = httpAction(async (ctx, req) => {
   try {
     const d = await ctx.runQuery(internal.website.read24, {})
     out = { handle, total24: d.total, pairs24: Object.fromEntries(d.pairs24)[handle] ?? 0, pairs90: Object.fromEntries(d.pairsAll)[handle] ?? 0, days: 90 }
-    if (Date.now() - d.at > 5 * 60000) await ctx.scheduler.runAfter(0, internal.website.refresh24, {})
-    if (!d.allAt || Date.now() - d.allAt > 6 * 3600000) await ctx.scheduler.runAfter(0, internal.website.salesTick, {})
+    if (Date.now() - d.at > 5 * 60000 && (await ctx.runMutation(internal.website.claimTick, { key: "websiteSold24Lock", gapMs: 4 * 60000 }))) await ctx.scheduler.runAfter(0, internal.website.refresh24, {})
+    // the 90-day recount is heavy: ask for it at most once an hour, never one per visitor
+    if ((!d.allAt || Date.now() - d.allAt > 6 * 3600000) && (await ctx.runMutation(internal.website.claimTick, { key: "websiteSoldAllLock", gapMs: 3600000 }))) await ctx.scheduler.runAfter(0, internal.website.salesTick, {})
   } catch { /* shows nothing */ }
   return new Response(JSON.stringify(out), { status: 200, headers: { ...H, "Content-Type": "application/json" } })
 })
