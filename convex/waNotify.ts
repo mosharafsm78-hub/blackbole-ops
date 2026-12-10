@@ -2,8 +2,8 @@
 // delivered, returned (with a "Yes, order again" button that becomes a lead for the team).
 // Off unless Settings → WhatsApp verify → "Send parcel updates" is on. Only orders placed AFTER it was switched on are
 // messaged, so turning it on never sends anything about old parcels. Test mode only records what would be sent.
-import { v } from "convex/values"
-import { internalAction } from "./_generated/server"
+import { v, ConvexError } from "convex/values"
+import { action, internalAction } from "./_generated/server"
 import { internalMutation } from "./functions"
 import { internal } from "./_generated/api"
 import { getSetting, invoiceLabel, logOrder } from "./lib"
@@ -24,6 +24,55 @@ const OUT_WITH_RIDER = { name: "out_for_delivery_v2", params: (m: Params) => [m.
 // Messages listed here are switched off (none right now). returned is back on: order_returned_v3 is an approved Utility template (about Tk 0.45).
 const OFF = new Set<string>([])
 const KINDS = new Set<string>(Object.keys(TEMPLATES).filter((k) => !OFF.has(k)))
+
+/** Newer wording (Dec 2026): be available on the first day, pick up the courier's call, reply with a time. Sent first; if Meta has not approved it yet
+ *  (or it fails) the older template below goes out instead, so nothing is ever skipped. Submit them with submitNewTemplates. */
+export const NEWER: Partial<Record<Kind, { name: string }>> = { shipped: { name: "order_shipped_v2" }, failed: { name: "delivery_failed_v4" } }
+const WABA_ID = "1289488499618886"
+const NEW_BODIES: { name: string; text: string; example: string[] }[] = [
+  { name: "order_shipped_v2", example: ["Faisal", "BB-12423", "A1B2C3", "Tk 1,910"],
+    text: "Hi {{1}}, good news! Your BlackBole order {{2}} has been handed to our courier (tracking ID {{3}}). It reaches you within 2–3 days. The courier will call you, often from an unknown number, so please keep your phone on and pick up the first time. Please keep {{4}} ready and check your pair before you pay. Not free to receive it? Reply here with a time or another phone number." },
+  { name: "delivery_failed_v4", example: ["Faisal", "BB-12423", "Customer is not available at the delivery address"],
+    text: "Hi {{1}}, our courier tried to deliver your BlackBole order {{2}} today but could not complete it. Reason: {{3}}. Please reply here now with a time you can receive it, or send another phone number, and we will arrange the delivery. Please keep your phone on and pick up the courier's call." },
+]
+/** Submit the two newer parcel templates to Meta for review (Utility). Safe to call again: it reports any that already exist. */
+export const submitNewTemplates = action({
+  args: {},
+  handler: async (ctx): Promise<{ name: string; ok: boolean; message: string }[]> => {
+    if (!(await ctx.auth.getUserIdentity())) throw new ConvexError("Sign in first")
+    const { sec } = await ctx.runQuery(internal.whatsappVerify.liveConf, {})
+    if (!sec.token) throw new ConvexError("Save the WhatsApp access token first")
+    const out: { name: string; ok: boolean; message: string }[] = []
+    for (const t of NEW_BODIES) {
+      try {
+        const r = await fetch(`https://graph.facebook.com/v21.0/${WABA_ID}/message_templates`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${sec.token}` },
+          body: JSON.stringify({ name: t.name, language: "en", category: "UTILITY", components: [{ type: "BODY", text: t.text, example: { body_text: [t.example] } }] }) })
+        const txt = (await r.text()).slice(0, 300)
+        out.push({ name: t.name, ok: r.ok, message: r.ok ? "Submitted to Meta" : `Meta said ${r.status}: ${txt}` })
+      } catch (e: any) { out.push({ name: t.name, ok: false, message: String(e?.message ?? e).slice(0, 200) }) }
+    }
+    return out
+  },
+})
+/** Review status of the newer parcel templates. */
+export const newTemplateStatus = action({
+  args: {},
+  handler: async (ctx): Promise<{ name: string; status: string; detail?: string }[]> => {
+    if (!(await ctx.auth.getUserIdentity())) throw new ConvexError("Sign in first")
+    const { sec } = await ctx.runQuery(internal.whatsappVerify.liveConf, {})
+    if (!sec.token) throw new ConvexError("Save the WhatsApp access token first")
+    const out: { name: string; status: string; detail?: string }[] = []
+    for (const t of NEW_BODIES) {
+      try {
+        const r = await fetch(`https://graph.facebook.com/v21.0/${WABA_ID}/message_templates?name=${t.name}&fields=name,status,category,rejected_reason`, { headers: { Authorization: `Bearer ${sec.token}` } })
+        const j: any = await r.json().catch(() => ({}))
+        const row = (j?.data ?? [])[0]
+        out.push({ name: t.name, status: row ? String(row.status).toLowerCase() : "not_submitted", detail: [row?.rejected_reason && row.rejected_reason !== "NONE" ? row.rejected_reason : null, row?.category].filter(Boolean).join(" · ") || undefined })
+      } catch (e: any) { out.push({ name: t.name, status: "unknown", detail: String(e?.message ?? e).slice(0, 120) }) }
+    }
+    return out
+  },
+})
 
 const first = (name: string) => (name || "").trim().split(/\s+/)[0] || "there"
 /** WhatsApp variables can't hold line breaks or long runs of spaces. */
@@ -113,11 +162,16 @@ export const send = internalAction({
       components.push({ type: "button", sub_type: "quick_reply", index: "0", parameters: [{ type: "payload", payload: `wv:r:${m.id}` }] })
       components.push({ type: "button", sub_type: "quick_reply", index: "1", parameters: [{ type: "payload", payload: `wv:n:${m.id}` }] })
     }
-    const payload = { messaging_product: "whatsapp", to: m.waId, type: "template", template: { name: t.name, language: { code: m.lang }, components } }
+    const payloadFor = (name: string) => ({ messaging_product: "whatsapp", to: m.waId, type: "template", template: { name, language: { code: m.lang }, components } })
+    const names = [NEWER[kind as Kind]?.name, t.name].filter(Boolean) as string[]
     try {
-      const r = await fetch(`https://graph.facebook.com/v21.0/${m.phoneNumberId}/messages`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${sec.token}` }, body: JSON.stringify(payload) })
-      if (r.ok) await ctx.runMutation(internal.waNotify.finish, { wamid: m.wamid, orderId, kind, result: "life_sent" })
-      else { const body = (await r.text()).slice(0, 200); console.error("WhatsApp parcel update failed", r.status, body); await ctx.runMutation(internal.waNotify.finish, { wamid: m.wamid, orderId, kind, result: "life_failed", note: `${r.status} ${body}` }) }
+      let r: Response | null = null
+      for (const nm of names) {
+        r = await fetch(`https://graph.facebook.com/v21.0/${m.phoneNumberId}/messages`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${sec.token}` }, body: JSON.stringify(payloadFor(nm)) })
+        if (r.ok) break // the newer wording is used once Meta approves it; until then the older one goes out
+      }
+      if (r && r.ok) await ctx.runMutation(internal.waNotify.finish, { wamid: m.wamid, orderId, kind, result: "life_sent" })
+      else { const body = r ? (await r.text()).slice(0, 200) : ""; console.error("WhatsApp parcel update failed", r?.status, body); await ctx.runMutation(internal.waNotify.finish, { wamid: m.wamid, orderId, kind, result: "life_failed", note: `${r?.status} ${body}` }) }
     } catch (e: any) {
       await ctx.runMutation(internal.waNotify.finish, { wamid: m.wamid, orderId, kind, result: "life_failed", note: String(e?.message ?? e).slice(0, 200) })
     }
