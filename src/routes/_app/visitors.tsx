@@ -42,6 +42,7 @@ function VisitorsPage() {
         <Empty title="No visits recorded yet">Data appears here a few minutes after the tracking script goes live on the website.</Empty>
       ) : (
         <>
+          <Insights d={d} />
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Stat label="Visits" value={d.visits.toLocaleString()} hint={`${d.engaged} stayed 10s+ or viewed 2+ pages`} />
             <Stat label="Average time on site" value={dur(d.avgSec)} hint={`Typical visit ${dur(d.medianSec)} · engaged ${dur(d.avgEngagedSec)}`} />
@@ -190,6 +191,46 @@ function Timing({ t }: { t: { days: number; orders: number; sales: number; hours
           ))}
         </div>
       </div>
+    </section>
+  )
+}
+
+type Sum = NonNullable<ReturnType<typeof useQuery<typeof api.visits.summary>>>
+
+/** Plain-English "what to fix next", only from numbers with enough visits behind them. */
+function Insights({ d }: { d: Sum }) {
+  const out: string[] = []
+  const f = (k: string) => d.funnel.find((x) => x.key === k)?.n ?? 0
+  const visits = d.visits
+  if (visits >= 30) {
+    const bouncePct = Math.round((d.bounced / visits) * 100)
+    if (bouncePct >= 40) out.push(`${bouncePct}% of visitors leave within 10 seconds on one page. The ad promise and the first screen they land on do not match well enough: test a new first photo or headline.`)
+    const pdp = f("pdp"), size = f("size"), buy = f("cod_click") + f("adv_click")
+    if (pdp >= 20 && size / pdp < 0.35) out.push(`Only ${Math.round((size / pdp) * 100)}% of people who open a product pick a size. Make the size picker more visible or add a "find my size" prompt higher up the page.`)
+    if (size >= 15 && buy / size < 0.4) out.push(`${Math.round((1 - buy / size) * 100)}% of people who pick a size never tap a buy button. Look at price, delivery charge and trust signals near the buttons.`)
+    if (f("cod_click") >= 10 && d.orders / f("cod_click") < 0.5) out.push(`Only ${Math.round((d.orders / f("cod_click")) * 100)}% of Cash on delivery taps become an order. The order form is losing people: shorten it or check it on phones.`)
+  }
+  const mob = d.devices.find((x) => x.key === "mobile"), desk = d.devices.find((x) => x.key === "desktop")
+  if (mob && desk && mob.visits >= 30 && desk.visits >= 30) {
+    const mc = mob.orders / mob.visits, dc = desk.orders / desk.visits
+    if (dc > 0 && mc < dc * 0.6) out.push(`Phones convert ${(Math.round(mc * 1000) / 10)}% vs computers ${(Math.round(dc * 1000) / 10)}%. Most traffic is on phones, so fixing the phone experience is the biggest win.`)
+  }
+  const src = d.sources.filter((x) => x.visits >= 30)
+  if (src.length >= 2) {
+    const r = [...src].sort((a, b) => b.orders / b.visits - a.orders / a.visits)
+    out.push(`Best traffic source: ${r[0].key} (${Math.round((r[0].orders / r[0].visits) * 1000) / 10}% of visits order). Weakest: ${r[r.length - 1].key} (${Math.round((r[r.length - 1].orders / r[r.length - 1].visits) * 1000) / 10}%).`)
+  }
+  const dead = d.products.filter((p) => p.views >= 30 && p.orders === 0).slice(0, 3)
+  if (dead.length) out.push(`Many views, zero orders: ${dead.map((p) => `${p.handle.replace(/^blackbole-/, "").replace(/-/g, " ")} (${p.views})`).join(", ")}. Check the price, photos and sizes in stock for these.`)
+  const sec = d.sections.find((x) => x.buyerAvgSec !== null && x.otherAvgSec !== null && x.buyerAvgSec >= x.otherAvgSec * 1.5 && x.seen >= 20)
+  if (sec) out.push(`Buyers spend much longer on "${sec.label}" (${dur(sec.buyerAvgSec)} vs ${dur(sec.otherAvgSec)}). Move it higher on the page so more visitors see it.`)
+  if (d.avgSecToOrder !== null && d.orders >= 5) out.push(`Buyers order after about ${dur(d.avgSecToOrder)} of active browsing. Anyone still undecided after that is likely to leave: a reminder or offer can win them.`)
+  if (out.length === 0) return null
+  return (
+    <section className="rounded-lg border border-tone-green bg-tone-green-bg/40 p-4">
+      <h2 className="font-semibold">What to do next</h2>
+      <p className="mb-2 text-xs text-muted-foreground">Worked out automatically from the numbers below. Only shown when there are enough visits to trust it.</p>
+      <ul className="list-disc space-y-1.5 pl-5 text-sm">{out.slice(0, 7).map((x, i) => <li key={i}>{x}</li>)}</ul>
     </section>
   )
 }
