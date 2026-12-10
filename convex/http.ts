@@ -7,6 +7,7 @@ import { webhook as pathaoWebhook } from "./pathao"
 import { orders as apiOrders } from "./publicApi"
 import { handler as migrateHandler } from "./migrate"
 import { codLeadHttp } from "./checkouts"
+import { trackHttp } from "./visits"
 import { discount as marketingDiscount, orders as marketingOrders, product as marketingProduct, stock as marketingStock, target as marketingTarget } from "./marketingFeed"
 import { catalogHttp as websiteCatalog } from "./website"
 import { feedHttp as discountFeed, checkHttp as discountCheck } from "./discounts"
@@ -39,6 +40,9 @@ http.route({ path: "/import/stage", method: "POST", handler: stageHttp })
 http.route({ path: "/import/stage", method: "OPTIONS", handler: stageHttp })
 http.route({ path: "/website/preorder-checkout", method: "OPTIONS", handler: preorderCheckoutHttp })
 http.route({ path: "/cod-lead", method: "OPTIONS", handler: codLeadHttp })
+// Website visitor behaviour beacons (anonymous)
+http.route({ path: "/track", method: "POST", handler: trackHttp })
+http.route({ path: "/track", method: "OPTIONS", handler: trackHttp })
 // Read-only feed for BlackBole Marketing OS (needs MARKETING_FEED_KEY)
 http.route({ path: "/marketing/orders", method: "GET", handler: marketingOrders })
 http.route({ path: "/marketing/stock", method: "GET", handler: marketingStock })

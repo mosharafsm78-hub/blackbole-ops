@@ -1294,4 +1294,27 @@ export default defineSchema({
     accountId: v.optional(v.id("glAccounts")),
     detail: v.string(),
   }).index("by_at", ["at"]).index("by_journal", ["journalId"]),
+  // Website visitor behaviour (anonymous; sent by the theme tracking script). One row per visit.
+  visitSessions: defineTable({
+    sid: v.string(),
+    startedAt: v.number(),
+    lastAt: v.number(),
+    activeMs: v.number(), // time actually on the page (tab visible, not idle)
+    pages: v.number(),
+    landing: v.string(), // page type of the first page: home / product / collection / cart / other
+    landingProduct: v.optional(v.string()),
+    source: v.string(), // facebook / instagram / google / direct / other
+    campaign: v.optional(v.string()),
+    device: v.string(), // mobile / desktop
+    sections: v.record(v.string(), v.number()), // "product:sizes" -> ms in view
+    events: v.record(v.string(), v.number()), // event -> ms since start at first time
+    maxScroll: v.number(), // 0..100
+    exitSection: v.optional(v.string()),
+    exitPage: v.optional(v.string()),
+    products: v.array(v.string()),
+    orderedAt: v.optional(v.number()), // ms since start when an order was placed
+    orderActiveMs: v.optional(v.number()), // active time when the order was placed
+    orderValue: v.optional(v.number()),
+    orderMethod: v.optional(v.string()),
+  }).index("by_sid", ["sid"]).index("by_startedAt", ["startedAt"]),
 })
