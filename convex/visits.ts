@@ -95,7 +95,7 @@ export const summary = query({
     const buyers = rows.filter((r) => r.orderedAt !== undefined)
     const real = rows.filter((r) => !bounced(r))
 
-    const funnelKeys: [string, string][] = [["pdp", "Viewed a product"], ["size", "Picked a size"], ["add", "Tapped Add to bag"], ["cod_click", "Tapped Cash on delivery"], ["adv_click", "Tapped Pay in advance"]]
+    const funnelKeys: [string, string][] = [["pdp", "Viewed a product"], ["size", "Picked a size"], ["add", "Tapped Add to bag"], ["cod_click", "Tapped Cash on delivery"], ["cod_open", "Order form opened"], ["cod_phone", "Typed a phone number"], ["cod_addr", "Typed an address"], ["cod_submit", "Pressed Confirm order"], ["adv_click", "Tapped Pay in advance"]]
     const funnel = [{ key: "visits", label: "Visits", n }, ...funnelKeys.map(([k, label]) => ({ key: k, label, n: rows.filter((r) => r.events[k] !== undefined).length })), { key: "ordered", label: "Placed an order (COD)", n: buyers.length }]
 
     // time on each part of the site: average seconds among visits that saw it, buyers vs others
