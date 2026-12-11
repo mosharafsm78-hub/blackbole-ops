@@ -1,5 +1,6 @@
 import { stageHttp } from "./chinaImport"
 import { preorderCheckoutHttp } from "./preorderCheckout"
+import { prepayCheckoutHttp } from "./prepayCheckout"
 import { httpRouter } from "convex/server"
 import { auth } from "./auth"
 import { webhook as shopifyWebhook } from "./shopify"
@@ -39,6 +40,8 @@ http.route({ path: "/website/preorder-checkout", method: "POST", handler: preord
 http.route({ path: "/import/stage", method: "POST", handler: stageHttp })
 http.route({ path: "/import/stage", method: "OPTIONS", handler: stageHttp })
 http.route({ path: "/website/preorder-checkout", method: "OPTIONS", handler: preorderCheckoutHttp })
+http.route({ path: "/website/prepay-checkout", method: "POST", handler: prepayCheckoutHttp })
+http.route({ path: "/website/prepay-checkout", method: "OPTIONS", handler: prepayCheckoutHttp })
 http.route({ path: "/cod-lead", method: "OPTIONS", handler: codLeadHttp })
 // Website visitor behaviour beacons (anonymous)
 http.route({ path: "/track", method: "POST", handler: trackHttp })

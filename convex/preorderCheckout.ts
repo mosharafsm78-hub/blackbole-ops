@@ -74,7 +74,7 @@ export const preorderCheckoutHttp = httpAction(async (ctx, req) => {
     if (mode === "full" && !china) return json({ ok: false, error: "Paying in full is only for China pre-orders" }, 400)
 
     const a = preorderAmounts(Number(v.price), Number(v.compareAtPrice ?? 0), mode, zone)
-    const where = zone === "outside" ? "outside Dhaka" : "inside Dhaka"
+    const where = "anywhere in Bangladesh" // flat Tk 90 since 12 Dec 2026
     const attrs: { key: string; value: string }[] = [{ key: "Pre-order", value: `Arrives in ${preDays} days` }, { key: "Full price", value: fmt(a.full) }]
     if (mode === "full") attrs.push({ key: "Paid in full", value: `15% off · ${fmt(a.unit)}` }, { key: "Due on delivery", value: "Tk 0 (paid in full)" })
     else attrs.push({ key: "Due on delivery", value: fmt(a.full) })
