@@ -121,7 +121,7 @@ function AbandonedPage() {
 
       {rows === undefined || rows === null ? <Loading /> : rows.length === 0 ? (
         <Empty title={tab === "new" ? "No new abandoned carts" : tab === "archived" ? "Nothing archived" : "Nothing here"}>
-          {tab === "new" ? "When a customer leaves the website checkout without ordering, they show up here after 15 minutes." : tab === "archived" ? "Carts you archive as duplicates or invalid entries are kept here." : null}
+          {tab === "new" ? "When a customer leaves the website checkout without ordering, they show up here after 5 minutes. Call them within 15 minutes." : tab === "archived" ? "Carts you archive as duplicates or invalid entries are kept here." : null}
         </Empty>
       ) : (
         <div className="space-y-2">
@@ -178,6 +178,7 @@ function CartRow({ c, tab, onCall, onOrder, onModify, onLost, onReopen, onAlread
             {c.kind === "codform" ? "COD form · left without ordering" : c.kind === "draft" ? `COD form${c.shopName ? ` ${c.shopName}` : ""}` : "Website checkout"}
           </span>
           <span className="text-xs text-muted-foreground">{ago(c.shopUpdatedAt)}</span>
+          {tab === "new" && Date.now() - c.shopUpdatedAt < 30 * 60000 && <span className="rounded bg-tone-green/15 px-1.5 py-0.5 text-[10px] font-semibold text-tone-green" data-testid="cart-fresh">Fresh · call now</span>}
         </div>
         {c.phone ? (
           <div className="mt-1 flex items-center gap-2"><span className="tabular-nums">{c.phone}</span><ContactButtons phone={c.phone} /></div>

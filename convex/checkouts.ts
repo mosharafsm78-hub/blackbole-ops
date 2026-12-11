@@ -13,6 +13,9 @@ import { variantPhoto } from "./lib"
 
 /** A checkout counts as abandoned once nothing has happened on it for this long. */
 export const ABANDON_AFTER = 15 * 60000
+/** The team's call list shows a form leaver after 5 minutes (Emon, 12 Dec 2026: call them within 15 minutes, while
+ *  they still want the pair). Emails and WhatsApp reminders keep waiting ABANDON_AFTER. */
+export const CALL_AFTER = 5 * 60000
 
 // ---------- from Shopify ----------
 export const upsertFromShopify = internalMutation({
@@ -319,7 +322,7 @@ export const list = query({
       if (c.isArchived) continue // legacy rows have no field at all, so this is false for them
       if (status === "open") {
         if (!hasPhone(c)) continue // no phone = nobody can call it, so it is not an abandoned cart for the team
-        if (now - c.shopUpdatedAt < ABANDON_AFTER) continue // customer may still be paying
+        if (now - c.shopUpdatedAt < CALL_AFTER) continue // customer may still be ordering
         const isFollow = c.callCount > 0
         if (tab === "new" && isFollow) continue
         if (tab === "followup" && !isFollow) continue
@@ -342,7 +345,7 @@ export const badge = query({
     if (!s) return null
     const now = Date.now()
     const open = (await ctx.db.query("checkouts")
-      .withIndex("by_status", (q) => q.eq("status", "open").lte("shopUpdatedAt", now - ABANDON_AFTER))
+      .withIndex("by_status", (q) => q.eq("status", "open").lte("shopUpdatedAt", now - CALL_AFTER))
       .order("desc").take(1000)).filter((c) => !c.isArchived && hasPhone(c))
     return open.filter((c) => c.callCount === 0).length + open.filter((c) => c.followUpAt && c.followUpAt <= now).length
   },
@@ -355,7 +358,7 @@ export const counts = query({
     if (!s) return null
     const now = Date.now()
     const open = (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "open")).order("desc").take(1000))
-      .filter((c) => !c.isArchived && hasPhone(c) && now - c.shopUpdatedAt >= ABANDON_AFTER)
+      .filter((c) => !c.isArchived && hasPhone(c) && now - c.shopUpdatedAt >= CALL_AFTER)
     const since = now - 30 * 86400000
     const convertedAll = await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "converted")).take(2000)
     const converted = convertedAll.filter((c) => !c.isArchived && (c.closedAt ?? 0) >= since)

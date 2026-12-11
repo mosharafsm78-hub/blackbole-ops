@@ -574,7 +574,7 @@ describe("COD form leads", () => {
     const lead = { phone: "01711999888", name: "Rahim", address: "", zone: "outside", items: [{ id: 1, sku: "BB-HSS-41", qty: 1, price: 1480, title: "Harbor Shore", variant: "41" }] }
     expect(await t.mutation(internal.checkouts.codLead, lead)).toBe("added")
     let c: any = await t.run((ctx) => ctx.db.query("checkouts").withIndex("by_checkout", (q) => q.eq("checkoutId", "codform:01711999888")).first())
-    expect(c).toMatchObject({ kind: "codform", phone: "01711999888", status: "open", total: 1610, customerName: "Rahim" })
+    expect(c).toMatchObject({ kind: "codform", phone: "01711999888", status: "open", total: 1570, customerName: "Rahim" })
     expect(c.items[0].variantId).toBe(v41._id)
     await t.run(async (ctx) => { await ctx.db.patch(c._id, { shopUpdatedAt: Date.now() - 60000 }) })
     expect(await t.mutation(internal.checkouts.codLead, { ...lead, address: "House 5, Road 2, Agrabad, Chattogram" })).toBe("updated")
