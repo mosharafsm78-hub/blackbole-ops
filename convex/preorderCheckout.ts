@@ -1,5 +1,5 @@
 // Pre-order checkout (Emon, 1 Dec 2026). Every pre-order on the website (China, Bangladesh-made, women's, watches) is
-// booked by paying ONLY the delivery charge now: Tk 90 inside Dhaka, Tk 130 outside Dhaka. The whole product price is
+// booked by paying ONLY the delivery charge now: Tk 90 anywhere in Bangladesh (Tk 130 outside Dhaka until 12 Dec 2026). The whole product price is
 // collected on delivery. China pre-orders can instead be paid in full now: price −15% plus the same delivery charge,
 // and nothing is collected on delivery.
 // The website calls this endpoint; Ops builds a Shopify checkout (draft order) with exactly those amounts and sends
@@ -10,7 +10,7 @@ import { shopifyGql } from "./shopifyStock"
 
 export const PRE_FULL_OFF = 0.15
 /** Delivery charge = the booking money: inside Dhaka / outside Dhaka. */
-export const PRE_DELIVERY = { dhaka: 90, outside: 130 } as const
+export const PRE_DELIVERY = { dhaka: 90, outside: 90 } as const
 export type PreZone = keyof typeof PRE_DELIVERY
 
 const CORS = {

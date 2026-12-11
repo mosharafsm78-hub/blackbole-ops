@@ -425,7 +425,7 @@ function PreOrderMoney({ f, bd }: { f: Form; bd: boolean }) {
   return (
     <div className="rounded-lg border bg-muted/30 p-3 text-xs leading-relaxed">
       <div className="mb-1 font-medium text-foreground">How the shopper pays</div>
-      <p className="text-muted-foreground">Books by paying only the delivery charge online: <b className="text-foreground">৳90</b> inside Dhaka or <b className="text-foreground">৳130</b> outside Dhaka (chosen when booking). Pays the full price <b className="text-foreground">{taka(full)}</b> in cash on delivery.{!bd && " China pre-orders can also pay in full online for 15% off."}</p>
+      <p className="text-muted-foreground">Books by paying only the delivery charge online: <b className="text-foreground">৳90</b> anywhere in Bangladesh. Pays the full price <b className="text-foreground">{taka(full)}</b> in cash on delivery.{!bd && " China pre-orders can also pay in full online for 15% off."}</p>
       <p className="mt-1.5 text-muted-foreground">The “Booking” price is ৳90 for every pre-order (shown as “Book from ৳90”). Full price = the “Full price”.</p>
       {!ok && <p className="mt-1.5 font-medium text-tone-red">Full price is missing, so the website uses twice the booking. Fill it in under Pricing.</p>}
       {p !== 90 && <p className="mt-1.5 font-medium text-tone-amber">The booking is {taka(p)}, not the usual ৳90. Check the Booking price.</p>}

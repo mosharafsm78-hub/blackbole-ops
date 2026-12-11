@@ -141,7 +141,7 @@ describe("abandoned website checkouts (like Shopify's)", () => {
     await lead({ phone: "01811000002", name: "Popup", address: "Agrabad, Chattogram", zone: "outside", url: "https://blackbole.com/products/x", items: [{ id: 42893397000329, title: "Harbor Shore Sandal - Black", variant: "EU 41", qty: 1, price: 1480 }] })
     await lead({ phone: "01811000003", name: "Popup", address: "Agrabad, Chattogram", zone: "outside", url: "https://blackbole.com/products/x", items: [{ title: "Harbor Shore Sandal - Black", variant: "EU 41", qty: 1, price: 1480 }] })
     const rows = await t.run((ctx) => ctx.db.query("checkouts").collect())
-    expect(rows.find((r) => r.phone === "01811000002")).toMatchObject({ kind: "codform", recoveryUrl: "https://blackbole.com/cart?add=42893397000329:1", total: 1480 + 130 })
+    expect(rows.find((r) => r.phone === "01811000002")).toMatchObject({ kind: "codform", recoveryUrl: "https://blackbole.com/cart?add=42893397000329:1", total: 1480 + 90 })
     expect(rows.find((r) => r.phone === "01811000003")).toMatchObject({ recoveryUrl: "https://blackbole.com/products/x" })
   })
 

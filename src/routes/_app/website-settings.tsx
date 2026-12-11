@@ -52,7 +52,7 @@ function complete(x: any): S {
   const h = x?.home ?? {}
   return {
     announcements: Array.isArray(x?.announcements) ? x.announcements : [],
-    delivery: { inside: Number(x?.delivery?.inside ?? 90), outside: Number(x?.delivery?.outside ?? 130) },
+    delivery: { inside: Number(x?.delivery?.inside ?? 90), outside: Number(x?.delivery?.outside ?? 90) },
     preOrderDays: String(x?.preOrderDays ?? "15–20"),
     contact: { phone: x?.contact?.phone ?? "", whatsapp: x?.contact?.whatsapp ?? "", email: x?.contact?.email ?? "" },
     social: { facebook: x?.social?.facebook ?? "", instagram: x?.social?.instagram ?? "", tiktok: x?.social?.tiktok ?? "", youtube: x?.social?.youtube ?? "" },

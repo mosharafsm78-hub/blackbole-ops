@@ -224,7 +224,7 @@ export const codLead = internalMutation({
       items.push({ variantId: vr?._id, sku: vr?.sku ?? (sku || `SHOPIFY-${i.id ?? "?"}`), name: (p?.name ?? i.title).slice(0, 160), attrs: (vr?.title ?? i.variant ?? "").slice(0, 80) || undefined, imageUrl: vr ? variantPhoto(vr, p) : p?.imageUrl, price, qty, discount: 0, weightKg: vr?.weightKg ?? 0.5 })
     }
     const subtotal = items.reduce((t, i) => t + i.price * i.qty, 0)
-    const deliveryFee = a.zone === "outside" ? 130 : 90
+    const deliveryFee = 90 // flat Tk 90 anywhere in Bangladesh (Emon, 12 Dec 2026)
     const recoveryUrl = cartLink(a.url, a.items) ?? a.url?.slice(0, 300)
     const data = {
       customerName: a.name.trim().slice(0, 80) || "Customer", phone, email: a.email?.trim().slice(0, 120) || undefined,

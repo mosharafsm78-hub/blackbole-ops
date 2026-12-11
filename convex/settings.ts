@@ -11,7 +11,7 @@ export const general = query({
     return {
       invoiceStart: (await getSetting<number>(ctx, "invoiceStart")) ?? 20001,
       feeInsideDhaka: (await getSetting<number>(ctx, "feeInsideDhaka")) ?? 90,
-      feeOutsideDhaka: (await getSetting<number>(ctx, "feeOutsideDhaka")) ?? 130,
+      feeOutsideDhaka: (await getSetting<number>(ctx, "feeOutsideDhaka")) ?? 90,
       pathaoAutoBook: (await getSetting<boolean>(ctx, "pathaoAutoBook")) ?? true,
       pathaoBookAt: await pathaoBookAt(ctx),
     }

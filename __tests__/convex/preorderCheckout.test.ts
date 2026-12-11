@@ -17,14 +17,14 @@ describe("China pre-order checkout", () => {
     expect(isBookablePreorder(["pre-order", "preorder-cod"])).toBe(false)
     expect(isBookablePreorder(["bb-men"])).toBe(false)
   })
-  it("booking: only the delivery charge now (৳90 Dhaka / ৳130 outside), the full price on delivery", () => {
+  it("booking: only the delivery charge now (৳90 anywhere in Bangladesh), the full price on delivery", () => {
     expect(preorderAmounts(90, 3186, "book", "dhaka")).toEqual({ full: 3186, unit: 0, shipping: 90, dueOnDelivery: 3186 })
-    expect(preorderAmounts(90, 3186, "book", "outside")).toEqual({ full: 3186, unit: 0, shipping: 130, dueOnDelivery: 3186 })
+    expect(preorderAmounts(90, 3186, "book", "outside")).toEqual({ full: 3186, unit: 0, shipping: 90, dueOnDelivery: 3186 })
     expect(preorderAmounts(200, 3186, "book")).toEqual({ full: 3186, unit: 0, shipping: 90, dueOnDelivery: 3186 }) // old Tk 200 price still reads right
   })
   it("pay in full: 15% off + the delivery charge now, nothing on delivery", () => {
     expect(preorderAmounts(90, 3186, "full", "dhaka")).toEqual({ full: 3186, unit: 2708, shipping: 90, dueOnDelivery: 0 })
-    expect(preorderAmounts(90, 3186, "full", "outside")).toEqual({ full: 3186, unit: 2708, shipping: 130, dueOnDelivery: 0 })
+    expect(preorderAmounts(90, 3186, "full", "outside")).toEqual({ full: 3186, unit: 2708, shipping: 90, dueOnDelivery: 0 })
   })
   it("Ops reads the orders right", () => {
     const booking = { price: "200", quantity: 1, properties: [{ name: "Full price", value: "Tk 3,186" }, { name: "_Delivery charge on delivery", value: "Tk 90" }] }
