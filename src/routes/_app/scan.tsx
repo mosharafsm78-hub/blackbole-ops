@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useMutation } from "convex/react"
 import { api } from "@/convex/_generated/api"
-import type { OrderStatus } from "@/convex/rules"
+import { SCAN_RETURN_REASONS, type OrderStatus } from "@/convex/rules"
 import { Guard } from "@/components/app-shell"
 import { PageHeader } from "@/components/bits"
 import { Input } from "@/components/ui/input"
@@ -56,6 +56,8 @@ function ScanPage() {
   const [lines, setLines] = useState<Line[]>([])
   const input = useRef<HTMLInputElement>(null)
   const m = MODES[mode]
+  const isReturn = m.to === "returned" || m.to === "damaged"
+  const [why, setWhy] = useState("")
 
   useEffect(() => { input.current?.focus() }, [mode])
   // Keep the cursor in the box so a handheld scanner always types into it.
@@ -69,7 +71,7 @@ function ScanPage() {
     if (!c) return
     setCode("")
     try {
-      const r = await fast({ codes: [c], to: m.to, exchangeOnly: m.exchange ? true : undefined })
+      const r = await fast({ codes: [c], to: m.to, exchangeOnly: m.exchange ? true : undefined, reason: isReturn && why ? why : undefined })
       const d = r.details[0]
       const ok = r.done > 0
       const scannedBefore = !!d && lines.some((l) => l.label === d.label)
@@ -77,6 +79,7 @@ function ScanPage() {
       beep(warn ? "warn" : ok ? "ok" : "error")
       const text = ok ? `${d?.label ?? c} → ${d?.status ?? "moved"}${m.to === "in_transit" ? " (sending to Pathao if not sent)" : ""}`
         : d?.already ? `${d.label} was ALREADY ${d.status} — scanned before` : r.errors[0] ?? "Not moved"
+      if (ok && isReturn) setWhy("") // one reason per parcel: pick again for the next one
       setLines((l) => [{ at: Date.now(), code: c, ok, text, label: d?.label, customer: d?.customer, items: d?.items, status: d?.status, already: d?.already, same: d?.same }, ...l].slice(0, 300))
     } catch (e) {
       beep("error")
@@ -105,6 +108,17 @@ function ScanPage() {
           ref={input} value={code} onChange={(e) => setCode(e.target.value)} autoFocus
           placeholder="Scan invoice barcode…" className="h-14 text-lg" data-testid="scan-input" autoComplete="off"
         />
+        {isReturn && (
+          <div className="mt-3" data-testid="scan-return-reason">
+            <div className="mb-1.5 text-xs font-medium">Why did it come back? <span className="font-normal text-muted-foreground">Tap one, then scan. Not needed if the call team already logged a reason.</span></div>
+            <div className="flex flex-wrap gap-1.5">
+              {SCAN_RETURN_REASONS.map((r) => (
+                <button key={r} type="button" onClick={() => { setWhy(why === r ? "" : r); input.current?.focus() }}
+                  className={cn("rounded-md border px-2 py-1 text-xs", why === r ? "border-foreground bg-foreground text-background" : "bg-card hover:bg-accent")}>{r}</button>
+              ))}
+            </div>
+          </div>
+        )}
         <p className="mt-2 text-xs text-muted-foreground">{m.hint}</p>
       </form>
       {last && isWarn(last) && (

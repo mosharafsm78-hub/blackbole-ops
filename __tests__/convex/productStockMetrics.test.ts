@@ -73,7 +73,7 @@ async function orderTo(
     approve: false,
   })
   for (const hop of pathTo(to)) {
-    const res = await as.mutation(api.orders.changeStatus, { ids: [orderId], to: hop as any })
+    const res = await as.mutation(api.orders.changeStatus, { ids: [orderId], to: hop as any, ...(["returned", "damaged"].includes(hop) ? { reason: "Size didn't fit" } : {}) })
     expect(res.errors).toEqual([])
   }
   return orderId
@@ -149,7 +149,7 @@ describe("product detail — Returning vs Returned", () => {
     // The two pairs are on the courier's van, so they are NOT on the shelf.
     expect(mid.available).toBe(18)
 
-    await as.mutation(api.orders.changeStatus, { ids: [orderId], to: "returned" })
+    await as.mutation(api.orders.changeStatus, { ids: [orderId], to: "returned", reason: "Size didn't fit" })
     const end = size(await detail(as, product._id), "41").metrics
     // Never both at once — that would double-count the same two pairs.
     expect(end.returning).toBe(0)

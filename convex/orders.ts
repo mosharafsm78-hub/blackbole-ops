@@ -17,7 +17,7 @@ import {
 } from "./lib"
 import { variantPhoto } from "./lib"
 import {
-  ACCOUNTABILITY_ROUTING, CSAT_FOLLOWUP_OUTCOMES, HOLD_CHIPS, holdBucket, EXCHANGE_SUBS, STATUS_BUCKET, STATUS_LABEL, STATUS_TABS, TRANSITIONS, canTransition, hasPerm, isRealReason, moveKey, normalizePhone, orderTotals,
+  ACCOUNTABILITY_ROUTING, CSAT_FOLLOWUP_OUTCOMES, HOLD_CHIPS, holdBucket, EXCHANGE_SUBS, STATUS_BUCKET, STATUS_LABEL, STATUS_TABS, TRANSITIONS, canTransition, hasPerm, isRealReason, moveKey, returnReasonMissing, normalizePhone, orderTotals,
   type OrderStatus,
   ALL_MOVE_KEYS, PRE_ORDER_STATUS,
   buildAdvanceFields, isAdvanceReason, advanceReasonCode, type AdvanceFields,
@@ -906,6 +906,10 @@ export const changeStatus = mutation({
         errors.push(`${invoiceLabel(order)}: you can't move ${STATUS_LABEL[order.status as OrderStatus]} → ${STATUS_LABEL[to]}`)
         continue
       }
+      if (returnReasonMissing(to, order.reason, reason)) {
+        errors.push(`${invoiceLabel(order)}: pick a return reason first`)
+        continue
+      }
       try {
         await applyStatus(ctx, order, to, me.staff.name, reason, { advance: advance.fields, autoApproveAt })
         done++
@@ -954,8 +958,11 @@ export const fastAction = mutation({
         already = { at: ev?.at ?? order.statusChangedAt ?? order.updatedAt, by: ev?.byName ?? "" }
         error = `${label}: ALREADY ${STATUS_LABEL[to]}`
       } else if (!hasPerm(me.perms, moveKey(order.status as OrderStatus, to))) error = `${label}: not allowed`
+      else if (returnReasonMissing(to, order.reason, reason)) error = `${label}: pick a return reason first`
       else {
-        try { await applyStatus(ctx, order, to, me.staff.name, reason); done++; moved.push(label) } catch (e) { error = e instanceof Error ? e.message : String(e) }
+        // a reason the call team already logged is kept; the scan's one-tap reason only fills a missing one
+        const r = (to === "returned" || to === "damaged") && isRealReason(order.reason) ? undefined : reason
+        try { await applyStatus(ctx, order, to, me.staff.name, r); done++; moved.push(label) } catch (e) { error = e instanceof Error ? e.message : String(e) }
       }
       if (error) errors.push(error)
       // same customer + same products in another live order = maybe packed twice

@@ -86,7 +86,7 @@ describe("order lifecycle", () => {
     expect(await stockOf(t, v41._id, locationId)).toMatchObject({ available: 10, processing: 0 })
 
     const move = async (to: any) => {
-      const r = await as.mutation(api.orders.changeStatus, { ids: [orderId], to })
+      const r = await as.mutation(api.orders.changeStatus, { ids: [orderId], to, ...(["returned", "damaged"].includes(to) ? { reason: "Size didn't fit" } : {}) })
       expect(r.errors).toEqual([])
     }
     await move("approved")
@@ -632,7 +632,7 @@ describe("part return (one item of a delivered order)", () => {
     const s42: any = await stockOf(t, v42._id, locationId)
     expect(s42.returning).toBe(1)
     // warehouse receives it back
-    await as.mutation(api.orders.changeStatus, { ids: [res.orderId], to: "returned" as any })
+    await as.mutation(api.orders.changeStatus, { ids: [res.orderId], to: "returned" as any, reason: "Size didn't fit" })
     const s42b: any = await stockOf(t, v42._id, locationId)
     expect(s42b.returning).toBe(0)
     expect(s42b.available).toBe(5)

@@ -282,7 +282,13 @@ export const CSAT_FOLLOWUP_OUTCOMES = ["Could not reach"]
 // a typed-out reason can never be counted, a picked one always can. Shared by the "Edit reason" category chips
 // and the Return feedback call outcomes below, so a customer's actual return reason is the same vocabulary
 // whether it was picked when the return was first raised or confirmed later on a call.
-export const RETURN_REASONS = ["Wrong size sent", "Wrong product sent", "Damaged / defective", "Doesn't match description", "Customer changed mind", "Size didn't fit", "Late delivery", "Rider issue", "Other"]
+export const RETURN_REASONS = ["Wrong size sent", "Wrong product sent", "Damaged / defective", "Doesn't match description", "Customer changed mind", "Size didn't fit", "Late delivery", "Rider issue", "Customer refused / not home", "Other"]
+/** One-tap reasons on the Scan screen when a returned parcel comes back (Emon, 12 Dec 2026: every return needs a reason). */
+export const SCAN_RETURN_REASONS = ["Size didn't fit", "Customer changed mind", "Damaged / defective", "Wrong product sent", "Customer refused / not home", "Other"]
+/** Marking an order Returned or Damaged needs a reason: one already logged on the order, or one given with the move. */
+export function returnReasonMissing(to: string, current: string | undefined, given: string | undefined) {
+  return (to === "returned" || to === "damaged") && !isRealReason(current) && !(given && given.trim())
+}
 
 /** Post-return feedback call: confirming with the customer the actual reason the order came back — same
  *  category list as the return reason itself (RETURN_REASONS), not a separate made-up set of outcomes, plus
