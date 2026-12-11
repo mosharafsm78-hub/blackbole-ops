@@ -17,10 +17,11 @@ const CORS = {
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...CORS, "Content-Type": "application/json" } })
 const clean = (s: unknown, max: number) => String(s ?? "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max)
 
-/** Only the online-payment codes (ADVANCE…) may be sent from the website; Shopify still checks which items they fit. */
+/** Only the online-payment codes (ADVANCE…) and the Winter bundle codes (WINTER10/15, 2+ pairs) may be sent from the
+ *  website; Shopify still checks which items they fit and how many pairs they need. */
 export function prepayCode(raw: unknown): string {
   const c = String(raw ?? "").trim().toUpperCase()
-  return /^ADVANCE[A-Z0-9]{0,12}$/.test(c) ? c : "ADVANCE6"
+  return /^(ADVANCE|WINTER)[A-Z0-9]{0,12}$/.test(c) ? c : "ADVANCE6"
 }
 
 /** Best guess at the district for Shopify's "City" box: the last part of the address that isn't a number. */

@@ -5,6 +5,7 @@ describe("pay in advance form", () => {
   it("only lets the online-payment codes through", () => {
     expect(prepayCode("advance6")).toBe("ADVANCE6")
     expect(prepayCode("FRIDAY30")).toBe("ADVANCE6")
+    expect(prepayCode("winter10")).toBe("WINTER10")
     expect(prepayCode("")).toBe("ADVANCE6")
   })
   it("guesses the district for Shopify's city box", () => {
