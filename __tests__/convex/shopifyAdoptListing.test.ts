@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import schema from "../../convex/schema"
 import { api, internal } from "../../convex/_generated/api"
 import { matchListing } from "../../convex/shopifyStock"
+import type { Id } from "../../convex/_generated/dataModel"
 
 /**
  * 12 Dec 2026: "BlackBole Patent Croco Sandal - Limited Edition" was made by hand in Shopify with blank SKUs.
@@ -47,7 +48,7 @@ async function setup() {
     await ctx.db.insert("settings", { key: "shopifyApiSecret", value: "shpat_test" })
     const locationId = await ctx.db.insert("locations", { name: "CTG", active: true, isDefault: true, shopifyLocationId: "gid://shopify/Location/1" })
     const productId = await ctx.db.insert("products", { name: "BlackBole Patent Croco Sandal - Limited Edition", active: true, createdAt: 1 })
-    const variantIds = []
+    const variantIds: Id<"variants">[] = []
     for (const s of ["39", "40"]) {
       const variantId = await ctx.db.insert("variants", { productId, sku: `BB-PCROCO-CBR-${s}`, title: `Chocolate Brown / ${s}`, weightKg: 0.4, price: 1780, purchasePrice: 0, active: true })
       await ctx.db.insert("stock", { variantId, locationId, available: 10, processing: 0, inTransit: 0, returning: 0, damaged: 0 })
@@ -96,7 +97,7 @@ describe("Ops → Shopify: a listing already in Shopify is reused", () => {
       { id: "gid://shopify/ProductVariant/39", inventoryItem: { sku: "BB-PCROCO-CBR-39" } },
       { id: "gid://shopify/ProductVariant/40", inventoryItem: { sku: "BB-PCROCO-CBR-40" } },
     ])
-    const after = await t.run(async (ctx) => ({ p: await ctx.db.get(productId), v: await Promise.all(variantIds.map((id) => ctx.db.get(id))) }))
+    const after = await t.run(async (ctx) => ({ p: await ctx.db.get(productId), v: await Promise.all(variantIds.map((id) => ctx.db.get(id) as Promise<any>)) }))
     expect(after.p!.handle).toBe("blackbole-patent-croco-sandal-limited-edition")
     expect(after.v.map((x) => x!.shopifyItemId)).toEqual(["gid://shopify/InventoryItem/39", "gid://shopify/InventoryItem/40"])
     const set = calls.find((c) => c.q.includes("inventorySetQuantities"))
@@ -121,7 +122,7 @@ describe("one-time linkListing", () => {
       links: [{ sku: "BB-PCROCO-CBR-39", itemId: "gid://shopify/InventoryItem/A" }, { sku: "bb-pcroco-cbr-40", itemId: "gid://shopify/InventoryItem/B" }],
     })
     expect(r).toEqual({ linked: 2, handleSet: true })
-    const after = await t.run(async (ctx) => ({ p: await ctx.db.get(productId), v: await Promise.all(variantIds.map((id) => ctx.db.get(id))), dirty: (await ctx.db.query("shopifyDirty").collect()).length }))
+    const after = await t.run(async (ctx) => ({ p: await ctx.db.get(productId), v: await Promise.all(variantIds.map((id) => ctx.db.get(id) as Promise<any>)), dirty: (await ctx.db.query("shopifyDirty").collect()).length }))
     expect(after.p!.handle).toBe("blackbole-patent-croco-sandal-limited-edition")
     expect(after.v.map((x) => x!.shopifyItemId)).toEqual(["gid://shopify/InventoryItem/A", "gid://shopify/InventoryItem/B"])
     expect(after.dirty).toBe(2)

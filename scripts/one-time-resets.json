@@ -5503,5 +5503,10 @@
         }
       ]
     }
+  },
+  {
+    "id": "2026-12-12-repair-order-buckets",
+    "fn": "catalog:repairOrderBuckets",
+    "args": {}
   }
 ]

@@ -888,3 +888,50 @@ export const addColourVariants = internalMutation({
     return { sizes: made }
   },
 })
+
+/** Repair: Processing, In transit and Returning are only ever the pairs of open orders (approved/packed, with the
+ *  courier, coming back). Old moves from before Ops tracked these buckets (and hand adjustments) left some of them
+ *  off, even below zero. This sets each one to exactly what the open orders hold, logs every change on the
+ *  Movements tab, and never touches Available, Damaged or Shopify. Safe to re-run: a second run changes nothing. */
+export const repairOrderBuckets = internalMutation({
+  args: { dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { dryRun }) => {
+    const BUCKETS = ["processing", "inTransit", "returning"] as const
+    type B = (typeof BUCKETS)[number]
+    const want = new Map<string, Record<B, number>>() // variantId|locationId -> expected
+    const STATUSES: Record<string, B> = {
+      approved: "processing", processing: "processing", pre_order: "processing", pre_order_bd: "processing", ready_to_ship: "processing",
+      in_transit: "inTransit", pending_returned: "returning",
+    }
+    for (const [status, bucket] of Object.entries(STATUSES)) {
+      for (const o of await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", status as any)).collect()) {
+        if (o.deletedAt) continue
+        for (const i of o.items) {
+          if (!i.variantId) continue
+          const k = `${i.variantId}|${o.locationId}`
+          const w = want.get(k) ?? { processing: 0, inTransit: 0, returning: 0 }
+          w[bucket] += i.qty
+          want.set(k, w)
+        }
+      }
+    }
+    const changes: { sku: string; bucket: B; from: number; to: number }[] = []
+    const seen = new Set<string>()
+    const fix = async (variantId: Id<"variants">, locationId: Id<"locations">, row: Doc<"stock"> | null) => {
+      const k = `${variantId}|${locationId}`
+      seen.add(k)
+      const w = want.get(k) ?? { processing: 0, inTransit: 0, returning: 0 }
+      for (const b of BUCKETS) {
+        const cur = (row?.[b] as number | undefined) ?? 0
+        if (cur === w[b]) continue
+        const sku = (await ctx.db.get(variantId))?.sku ?? ""
+        changes.push({ sku, bucket: b, from: cur, to: w[b] })
+        if (dryRun) continue
+        await bumpStock(ctx, { variantId, locationId, bucket: b, change: w[b] - cur, reason: "Repair: matched to open orders", note: `was ${cur}, open orders hold ${w[b]}`, byName: "System" })
+      }
+    }
+    for (const row of await ctx.db.query("stock").collect()) await fix(row.variantId, row.locationId, row)
+    for (const k of want.keys()) if (!seen.has(k)) { const [vId, lId] = k.split("|"); await fix(vId as Id<"variants">, lId as Id<"locations">, null) }
+    return { changed: changes.length, negativeBefore: changes.filter((c) => c.from < 0).length, sample: changes.slice(0, 40) }
+  },
+})
