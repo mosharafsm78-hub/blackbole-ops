@@ -341,6 +341,96 @@ function optionsOf(titles: string[]) {
   return { names, values: parts }
 }
 
+const normOpt = (x: string) => String(x ?? "").toLowerCase().replace(/\s+/g, " ").trim()
+
+/** Pairs each Ops size with a size of an existing Shopify listing: by option values ("Chocolate Brown / 39"), else by
+ *  the Ops size title, else by the last option (the size) when that is unique on the listing. A Shopify size that
+ *  already carries a different SKU is a conflict (never overwritten). Pure: no reads or writes. */
+export function matchListing(
+  ops: { sku: string; title: string; values: string[] }[],
+  shop: { id: string; sku: string | null; itemId: string; options: string[] }[],
+): { link: { sku: string; variantId: string; itemId: string; setSku: boolean }[]; missing: string[]; conflicts: string[] } {
+  const keyOf = (vals: string[]) => vals.map(normOpt).filter((x) => x && x !== "default title" && x !== "default").join("|")
+  const used = new Set<string>()
+  const link: { sku: string; variantId: string; itemId: string; setSku: boolean }[] = []
+  const missing: string[] = [], conflicts: string[] = []
+  for (const o of ops) {
+    const free = shop.filter((n) => !used.has(n.id))
+    const byKey = (k: string) => (k ? free.filter((n) => keyOf(n.options) === k) : [])
+    let hit = byKey(keyOf(o.values))
+    if (hit.length !== 1) hit = byKey(keyOf(o.title.split("/")))
+    if (hit.length !== 1) {
+      const size = normOpt(o.title.split("/").pop() ?? "")
+      const same = free.filter((n) => normOpt(n.options[n.options.length - 1] ?? "") === size)
+      hit = size && same.length === 1 && shop.filter((n) => normOpt(n.options[n.options.length - 1] ?? "") === size).length === 1 ? same : []
+    }
+    if (hit.length !== 1) { missing.push(o.sku); continue }
+    const n = hit[0]
+    used.add(n.id)
+    const theirs = String(n.sku ?? "").trim()
+    if (theirs && theirs.toUpperCase() !== o.sku.toUpperCase()) { conflicts.push(`${o.sku} (Shopify has ${theirs})`); continue }
+    link.push({ sku: o.sku, variantId: n.id, itemId: n.itemId, setSku: !theirs })
+  }
+  return { link, missing, conflicts }
+}
+
+/** Before Ops makes a new Shopify listing, look for one that is already there: same URL handle, else exactly the same
+ *  title (not archived). Made by hand in Shopify, such a listing often has blank SKUs, so the SKU check misses it. */
+async function findListing(ctx: any, handle: string, title: string): Promise<{ hit: any | null; ambiguous: boolean }> {
+  const sel = `nodes { id handle title status options { name } variants(first: 100) { nodes { id sku selectedOptions { name value } inventoryItem { id } } } }`
+  if (handle) {
+    const r = await gql(ctx, `query($q: String!) { products(first: 5, query: $q) { ${sel} } }`, { q: `handle:${handle}` })
+    const hit = r.products.nodes.find((n: any) => n.handle === handle && n.status !== "ARCHIVED")
+    if (hit) return { hit, ambiguous: false }
+  }
+  const t = normOpt(title)
+  if (!t) return { hit: null, ambiguous: false }
+  const r = await gql(ctx, `query($q: String!) { products(first: 10, query: $q) { ${sel} } }`, { q: `title:"${title.replace(/["\\]/g, " ")}"` })
+  const same = r.products.nodes.filter((n: any) => normOpt(n.title) === t && n.status !== "ARCHIVED")
+  if (same.length > 1) return { hit: null, ambiguous: true }
+  return { hit: same[0] ?? null, ambiguous: false }
+}
+
+/** The Ops product takes the URL handle of the Shopify listing it was linked to, unless another Ops product holds it. */
+export const setHandleIfFree = internalMutation({
+  args: { productId: v.id("products"), handle: v.string() },
+  handler: async (ctx, { productId, handle }) => {
+    const p = await ctx.db.get(productId)
+    if (!p || p.handle) return false
+    const taken = await ctx.db.query("products").withIndex("by_handle", (q) => q.eq("handle", handle)).first()
+    if (taken && !taken.deletedAt) return false
+    await ctx.db.patch(productId, { handle })
+    return true
+  },
+})
+
+/** One-time repair: these Ops sizes belong to this Shopify listing (an earlier sync linked them to a duplicate).
+ *  Saves each size's Shopify inventory item, gives the Ops product the listing's handle if it has none, and pushes
+ *  the Ops stock to the listing. Changes no stock in Ops. Safe to re-run. */
+export const linkListing = internalMutation({
+  args: { handle: v.string(), links: v.array(v.object({ sku: v.string(), itemId: v.string() })) },
+  handler: async (ctx, { handle, links }) => {
+    let n = 0
+    let productId: Id<"products"> | null = null
+    for (const l of links) {
+      const vr = await ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", l.sku.toUpperCase())).first()
+      if (!vr) continue
+      productId = vr.productId
+      await ctx.db.patch(vr._id, { shopifyItemId: l.itemId })
+      if (!(await ctx.db.query("shopifyDirty").withIndex("by_variant", (q) => q.eq("variantId", vr._id)).first())) await ctx.db.insert("shopifyDirty", { variantId: vr._id, at: Date.now() })
+      n++
+    }
+    let handleSet = false
+    if (productId) {
+      const p = await ctx.db.get(productId)
+      const taken = await ctx.db.query("products").withIndex("by_handle", (q) => q.eq("handle", handle)).first()
+      if (p && !p.handle && !(taken && !taken.deletedAt)) { await ctx.db.patch(productId, { handle }); handleSet = true }
+    }
+    if (n) await ctx.scheduler.runAfter(3000, internal.shopifyStock.flush, {})
+    return { linked: n, handleSet }
+  },
+})
+
 async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; itemId?: string; shopLoc: string; qty: number }[]): Promise<string[]> {
   const notes: string[] = []
   const missing = [...new Set(rows.filter((r) => !r.itemId).map((r) => r.variantId))]
@@ -381,8 +471,29 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
         return { ...rest, inventoryQuantities: inventoryQuantities.map((q: any) => ({ locationId: q.locationId, availableQuantity: q.quantity })) }
       }
       const found: { sku: string; itemId: string }[] = []
+      let target: string | null = have.size ? [...have.values()][0].productId : null
+      if (!target) {
+        // None of its SKUs is in Shopify. A listing made by hand in Shopify (blank SKUs) or an earlier import may
+        // still be there under the same handle or title: link to it instead of making a second copy.
+        const { hit, ambiguous } = await findListing(ctx, g.handle, g.name)
+        if (ambiguous) { notes.push(`"${g.name}" is not linked to Shopify: more than one Shopify product has this name. Put the SKUs on the right one in Shopify.`); continue }
+        if (hit) {
+          const shop = hit.variants.nodes.map((n: any) => ({ id: n.id, sku: n.sku, itemId: n.inventoryItem.id, options: n.selectedOptions.map((o: any) => String(o.value)) }))
+          const m = matchListing(g.variants.map((x: any, i: number) => ({ sku: x.sku, title: x.title, values: opts.values[i] })), shop)
+          if (m.conflicts.length) { notes.push(`"${g.name}" is not linked to Shopify: its Shopify sizes have other SKUs: ${m.conflicts.join(", ")}`.slice(0, 400)); continue }
+          const put = m.link.filter((l) => l.setSku)
+          if (put.length) {
+            const r = await gql(ctx, `mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $id, variants: $v) { productVariants { id } userErrors { field message } } }`, { id: hit.id, v: put.map((l) => ({ id: l.variantId, inventoryItem: { sku: l.sku } })) })
+            const errs = r.productVariantsBulkUpdate.userErrors
+            if (errs?.length) throw new Error(errs.map((e: any) => e.message).join("; "))
+          }
+          for (const l of m.link) { found.push({ sku: l.sku, itemId: l.itemId }); have.set(l.sku.toUpperCase(), { productId: hit.id, itemId: l.itemId }) }
+          target = hit.id
+          if (!g.handle && hit.handle) await ctx.runMutation(internal.shopifyStock.setHandleIfFree, { productId: g.productId, handle: hit.handle })
+        }
+      }
       const todo = g.variants.map((x: any, i: number) => ({ x, i })).filter(({ x }: any) => !have.has(String(x.sku).toUpperCase()))
-      if (!have.size) {
+      if (!target) {
         const r = await gql(ctx, `mutation($input: ProductSetInput!) { productSet(input: $input, synchronous: true) { product { id variants(first: 100) { nodes { sku inventoryItem { id } } } } userErrors { field message } } }`, {
           input: {
             title: g.name, vendor: g.vendor, ...(g.category ? { productType: g.category } : {}),
@@ -401,7 +512,7 @@ async function ensureProducts(ctx: any, rows: { variantId: string; sku: string; 
         // Shopify now downloads the photo and keeps its own copy; Ops lets go of its file a little later (adoptImage)
         if (g.images.length) await ctx.scheduler.runAfter(45_000, internal.shopifyStock.adoptImage, { productId: g.productId, shopifyProductId: r.productSet.product.id, oldUrls: g.images, tries: 0 })
       } else if (todo.length) {
-        const productId = [...have.values()][0].productId
+        const productId = target
         const r = await gql(ctx, `mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkCreate(productId: $id, variants: $v) { productVariants { sku inventoryItem { id } } userErrors { field message } } }`, { id: productId, v: todo.map(({ x, i }: any) => bulkInput(x, i)) })
         const errs = r.productVariantsBulkCreate.userErrors
         if (errs?.length) throw new Error(errs.map((e: any) => e.message).join("; "))

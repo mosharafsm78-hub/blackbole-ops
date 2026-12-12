@@ -120,6 +120,7 @@ export const importProducts = mutation({
     rows: v.array(
       v.object({
         product: v.string(),
+        handle: v.optional(v.string()),
         category: v.optional(v.string()),
         imageUrl: v.optional(v.string()),
         sku: v.string(),
@@ -135,22 +136,36 @@ export const importProducts = mutation({
     const me = await requirePerm(ctx, "products.manage")
     let created = 0, updated = 0, skipped = 0
     const productIds = new Map<string, Id<"products">>()
+    // A Shopify export carries each product's URL handle. Keeping it on the Ops product means the Shopify sync finds
+    // that same listing (even when its sizes have no SKU in Shopify) instead of creating a second copy.
+    const giveHandle = async (pid: Id<"products">, handle?: string) => {
+      const h = handle?.trim()
+      if (!h) return
+      const p = await ctx.db.get(pid)
+      if (!p || p.handle) return
+      const taken = await ctx.db.query("products").withIndex("by_handle", (q) => q.eq("handle", h)).first()
+      if (taken && !taken.deletedAt) return
+      await ctx.db.patch(pid, { handle: h })
+    }
     for (const r of rows) {
       const sku = r.sku.trim().toUpperCase()
       if (!sku || !r.product.trim()) { skipped++; continue }
       const existing = await ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", sku)).first()
       if (existing) {
         await ctx.db.patch(existing._id, { price: r.price, purchasePrice: r.purchasePrice || existing.purchasePrice, weightKg: r.weightKg || existing.weightKg })
+        await giveHandle(existing.productId, r.handle)
         updated++
         continue
       }
       let pid = productIds.get(r.product)
       if (!pid) {
-        const found = (await ctx.db.query("products").withSearchIndex("search_name", (q) => q.search("name", r.product)).take(5))
+        const byHandle = r.handle?.trim() ? await ctx.db.query("products").withIndex("by_handle", (q) => q.eq("handle", r.handle!.trim())).first() : null
+        const found = byHandle && !byHandle.deletedAt ? byHandle : (await ctx.db.query("products").withSearchIndex("search_name", (q) => q.search("name", r.product)).take(5))
           .find((p) => p.name === r.product)
         pid = found?._id ?? (await ctx.db.insert("products", {
           name: r.product, category: r.category, imageUrl: r.imageUrl, active: true, createdAt: Date.now(),
         }))
+        await giveHandle(pid, r.handle)
         productIds.set(r.product, pid)
       }
       const variantId = await ctx.db.insert("variants", {

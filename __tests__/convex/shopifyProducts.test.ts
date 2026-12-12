@@ -13,6 +13,7 @@ function shopify(existing: Record<string, string> = {}) {
     calls.push({ q: query, v: variables })
     let data: any = {}
     if (query.includes("productVariants(first: 250")) data = { productVariants: { nodes: Object.entries(existing).map(([sku, id]) => ({ sku, product: { id: "gid://p/1" }, inventoryItem: { id } })) } }
+    else if (query.includes("products(first:")) data = { products: { nodes: [] } } // no listing with that handle/title yet
     else if (query.includes("productSet")) data = { productSet: { userErrors: [], product: { id: "gid://p/9", variants: { nodes: variables.input.variants.map((x: any, i: number) => ({ sku: x.sku, inventoryItem: { id: `gid://i/${i}` } })) } } } }
     else if (query.includes("productVariantsBulkCreate")) data = { productVariantsBulkCreate: { userErrors: [], productVariants: variables.v.map((x: any, i: number) => ({ sku: x.sku, inventoryItem: { id: `gid://n/${i}` } })) } }
     else if (query.includes("inventorySetQuantities")) data = { inventorySetQuantities: { userErrors: [] } }

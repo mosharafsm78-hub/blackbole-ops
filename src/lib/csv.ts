@@ -23,6 +23,8 @@ export function parseCsv(text: string): string[][] {
 
 export type ImportRow = {
   product: string
+  /** Shopify URL handle (Shopify export only): links the Ops product to that Shopify listing */
+  handle?: string
   category?: string
   imageUrl?: string
   sku: string
@@ -55,6 +57,7 @@ export function mapProductCsv(text: string): { rows: ImportRow[]; format: "shopi
       const inv = col("variant inventory qty") >= 0 ? n(r[col("variant inventory qty")]) : undefined
       out.push({
         product: base.title,
+        ...(handle ? { handle: handle.trim() } : {}),
         category: base.type,
         imageUrl: r[col("variant image")] || base.image,
         sku,

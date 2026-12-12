@@ -5417,7 +5417,9 @@
   {
     "id": "2026-12-05-wa-resend-failed",
     "fn": "whatsappVerify:resendFailed",
-    "args": { "hours": 24 }
+    "args": {
+      "hours": 24
+    }
   },
   {
     "id": "2026-12-05-veyron-chocolate-brown-suede",
@@ -5465,6 +5467,41 @@
   {
     "id": "2026-12-07-fix-item-photos",
     "fn": "orders:fixItemPhotos",
-    "args": { "days": 30 }
+    "args": {
+      "days": 30
+    }
+  },
+  {
+    "id": "2026-12-12-patent-croco-link-original",
+    "fn": "shopifyStock:linkListing",
+    "args": {
+      "handle": "blackbole-patent-croco-sandal-limited-edition",
+      "links": [
+        {
+          "sku": "BB-PCROCO-CBR-39",
+          "itemId": "gid://shopify/InventoryItem/51621459722377"
+        },
+        {
+          "sku": "BB-PCROCO-CBR-40",
+          "itemId": "gid://shopify/InventoryItem/51621380489353"
+        },
+        {
+          "sku": "BB-PCROCO-CBR-41",
+          "itemId": "gid://shopify/InventoryItem/51621380522121"
+        },
+        {
+          "sku": "BB-PCROCO-CBR-42",
+          "itemId": "gid://shopify/InventoryItem/51621380554889"
+        },
+        {
+          "sku": "BB-PCROCO-CBR-43",
+          "itemId": "gid://shopify/InventoryItem/51621380587657"
+        },
+        {
+          "sku": "BB-PCROCO-CBR-44",
+          "itemId": "gid://shopify/InventoryItem/51621380620425"
+        }
+      ]
+    }
   }
 ]
