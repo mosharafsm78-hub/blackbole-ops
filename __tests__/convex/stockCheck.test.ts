@@ -59,6 +59,16 @@ describe("counting real pairs", () => {
     expect(page!.products[0].lines.find((l) => l.title === "41")).toMatchObject({ available: 10, fake: 6, real: 4, counted: true })
   })
 
+  it("keeps a sold-out size (0 at the home warehouse) on the list so fake pairs can be added to it again", async () => {
+    // 12 Dec 2026: Women Chunky Heel Boot Black 37 sold out and vanished from Stock check; nobody could add fake pairs to it.
+    const { asAdmin, addProduct, locationId, stockRow } = await setup()
+    const { variantIds } = await addProduct("Chunky Heel", { "37": 0, "38": 5 }, "BB-WCH-BLK")
+    const page = await asAdmin.query(api.stockCheck.list, { filter: "all", cursor: null })
+    expect(page!.products[0].lines.map((l) => l.title).sort()).toEqual(["37", "38"])
+    await asAdmin.mutation(api.stockCheck.addTestStock, { items: [{ variantId: variantIds[0], locationId, qty: 10 }] })
+    expect(await stockRow(variantIds[0])).toMatchObject({ available: 10, virtual: 10 })
+  })
+
   it("refuses a count above the system stock, a fraction, or a negative", async () => {
     const { asAdmin, addProduct, locationId } = await setup()
     const { variantIds } = await addProduct("Veyron", { "41": 10 }, "BB-VEY")

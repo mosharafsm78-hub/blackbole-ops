@@ -98,7 +98,9 @@ export const list = query({
           lines.push({ variantId: x._id, locationId: home._id, locationName: home.name, title: x.title, ...cs, sku: x.sku, available: 0, fake: 0, real: 0, counted: true, countedBy: null, countedAt: null })
         }
         for (const s of rows) {
-          if (s.available <= 0 && !(s.virtual ?? 0)) continue
+          // A sold-out size (0 at the home warehouse) must stay on the list, or nobody can add fake pairs to it again.
+          // Empty rows elsewhere (other warehouses, outlets) are left out to keep the list short.
+          if (s.available <= 0 && !(s.virtual ?? 0) && s.locationId !== home?._id) continue
           lines.push({
             variantId: x._id, locationId: s.locationId, locationName: locs.get(s.locationId as string) ?? "",
             title: x.title, ...cs, sku: x.sku, available: s.available, fake: fakeOf(s), real: realOf(s),
