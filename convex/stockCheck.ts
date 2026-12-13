@@ -428,3 +428,29 @@ export const setProductWeight = internalMutation({
   },
 })
 
+
+/** One-time (13 Dec 2026): receipts used to turn fake pairs real instead of adding stock. For every such receipt line,
+ *  the fake pairs come back and the purchased pairs are added to Available as real stock, each a line on Movements.
+ *  Safe to re-run: a corrected line is marked in its own note and skipped. */
+export const undoReceiptFakeSwap = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const MARK = " · undone 13 Dec (purchases add real stock)"
+    const logs = (await ctx.db.query("stockLogs").collect()).filter((l) =>
+      l.bucket === "virtual" && l.change < 0 && /^(Received |Stock in GRN)/.test(l.reason) && !(l.note ?? "").includes(MARK))
+    const out: { sku: string; pairs: number; reason: string }[] = []
+    for (const l of logs) {
+      const pairs = -l.change
+      const row = await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", l.variantId).eq("locationId", l.locationId)).unique()
+      if (!row) continue
+      await ctx.db.patch(row._id, { available: row.available + pairs, virtual: Math.max(0, row.virtual ?? 0) + pairs })
+      const why = `Correction: ${l.reason.replace(/^Received /, "")} adds real stock`
+      await ctx.db.insert("stockLogs", { variantId: l.variantId, locationId: l.locationId, bucket: "available", change: pairs, reason: why, note: "purchased pairs added as real", receiptId: l.receiptId, byName: "System", at: Date.now() })
+      await ctx.db.insert("stockLogs", { variantId: l.variantId, locationId: l.locationId, bucket: "virtual", change: pairs, reason: why, note: "fake pairs put back (the team removes fake pairs by hand)", receiptId: l.receiptId, byName: "System", at: Date.now() })
+      await ctx.db.patch(l._id, { note: `${l.note ?? ""}${MARK}` })
+      await marketingChanged(ctx, { variantId: l.variantId })
+      out.push({ sku: (await ctx.db.get(l.variantId))?.sku ?? "", pairs, reason: l.reason })
+    }
+    return { lines: out.length, pairs: out.reduce((t, x) => t + x.pairs, 0), out }
+  },
+})

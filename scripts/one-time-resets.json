@@ -5508,5 +5508,10 @@
     "id": "2026-12-12-repair-order-buckets",
     "fn": "catalog:repairOrderBuckets",
     "args": {}
+  },
+  {
+    "id": "2026-12-13-undo-receipt-fake-swap",
+    "fn": "stockCheck:undoReceiptFakeSwap",
+    "args": {}
   }
 ]

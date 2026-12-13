@@ -8,7 +8,7 @@ import type { Id } from "../../convex/_generated/dataModel"
  * End-to-end stock check (13 Dec 2026). Runs the real paths one after another on one size and checks, after every
  * step, the rules that must always hold. If a later change breaks one stock path, this fails before it goes live:
  *   1. Processing / In transit / Returning hold exactly the pairs of open orders.
- *   2. Fake pairs only ever turn real through a purchase receive (each received pair replaces one fake pair first).
+ *   2. A purchase adds real pairs only; fake pairs are never changed automatically (the team removes them by hand).
  *   3. Every Available change is queued for Shopify.
  * Paths: fake stock → order → approve → ship → deliver; purchase receive (fake turns real, rest added);
  * return; warehouse move.
@@ -76,16 +76,16 @@ describe("stock paths, end to end", () => {
     await as.mutation(api.orders.changeStatus, { ids: [orderId as Id<"orders">], to: "delivered_paid" })
     s = await check(t, variantId, "delivered")
 
-    // purchase of 14 arrives: 10 replace the fake pairs (4 already sold, 6 on sale), 4 are new on sale
+    // purchase of 14 arrives: all 14 are added as real stock, the 10 fake pairs stay until the team removes them
     await t.run(async (ctx) => { for (const d of await ctx.db.query("shopifyDirty").collect()) await ctx.db.delete(d._id) })
     const po = await as.mutation(api.purchasing.savePO, {
       supplierId, locationId, lines: [{ variantId, orderedQty: 14, unitCost: 500 }], discount: 0, shippingCost: 0, otherCost: 0, status: "ordered", supplierRef: "PI-9",
       invoiceFile: { storageId: await t.run((ctx) => ctx.storage.store(new Blob(["x"]))), name: "inv.png", type: "image/png" },
     })
     const got = await as.mutation(api.purchasing.receivePO, { id: po, costMode: "average", lines: [{ variantId, qty: 14, damaged: 0 }] })
-    expect(got).toMatchObject({ replaced: 10, added: 4 })
+    expect(got).toMatchObject({ replaced: 0, added: 14 })
     s = await check(t, variantId, "received")
-    expect(s.row).toMatchObject({ available: 10, virtual: 0 })
+    expect(s.row).toMatchObject({ available: 20, virtual: 10 })
     expect(s.dirty).toBe(1) // Available changed → queued for Shopify
 
     // a move to another warehouse keeps the total and the rules
@@ -93,13 +93,13 @@ describe("stock paths, end to end", () => {
     await as.mutation(api.outlets.moveStock, { variantId, fromId: locationId, toId: other, qty: 3 })
     s = await check(t, variantId, "moved")
     const all = await t.run((ctx) => ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", variantId)).collect())
-    expect(all.map((r) => r.available).sort()).toEqual([3, 7])
+    expect(all.map((r) => r.available).sort((a, b) => a - b)).toEqual([3, 17])
 
     // the customer sends the 4 delivered pairs back: Returning, then Available again
     await as.mutation(api.orders.changeStatus, { ids: [orderId as Id<"orders">], to: "pending_returned", reason: "Size didn't fit" })
     s = await check(t, variantId, "returning")
     await as.mutation(api.orders.changeStatus, { ids: [orderId as Id<"orders">], to: "returned", reason: "Size didn't fit" })
     s = await check(t, variantId, "returned")
-    expect(s.row).toMatchObject({ available: 11, returning: 0 })
+    expect(s.row).toMatchObject({ available: 21, returning: 0 })
   })
 })

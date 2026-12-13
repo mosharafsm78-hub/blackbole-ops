@@ -167,18 +167,29 @@ describe("adding test stock, and when it earns a purchase", () => {
     expect(after).toMatchObject({ system: 25, fake: 25, real: 0 })
   })
 
-  it("receiving real pairs replaces the test pairs first, so the website never shows real + fake together", async () => {
+  it("receiving real pairs adds them as real stock and leaves the fake pairs alone (the team removes those by hand)", async () => {
     const { t, asAdmin, locationId, stockRow } = await setup()
     const productId = await t.run((ctx) => ctx.db.insert("products", { name: "Runner", active: true, createdAt: NOW }))
     const variantId = await t.run((ctx) => ctx.db.insert("variants", { productId, sku: "BB-RUN-41", title: "41", weightKg: 0.4, price: 1500, purchasePrice: 700, active: true }))
     await asAdmin.mutation(api.stockCheck.addTestStock, { items: [{ variantId, locationId, qty: 5 }] })
-    // 3 sold from the test pairs (stock goes down, the placeholder count stays)
-    await t.run(async (ctx) => { const r = (await ctx.db.query("stock").collect())[0]; await ctx.db.patch(r._id, { available: 2 }) })
     await asAdmin.mutation(api.catalog.receiveStock, { locationId, updateCost: false, items: [{ variantId, qty: 20, unitCost: 700 }] })
-    // 20 real arrive: 5 replace the placeholders (3 of which were already sold), so 17 are free to sell and none is fake
-    expect(await stockRow(variantId)).toMatchObject({ available: 17, virtual: 0 })
+    expect(await stockRow(variantId)).toMatchObject({ available: 25, virtual: 5 })
     const line = (await asAdmin.query(api.stockCheck.list, { filter: "all", cursor: null }))!.products.find((p) => p.name === "Runner")!
-    expect(line).toMatchObject({ system: 17, fake: 0, real: 17 })
+    expect(line).toMatchObject({ system: 25, fake: 5, real: 20 })
+  })
+
+  it("undoes old receipts that turned fake pairs real: fake pairs back, purchased pairs added, once only", async () => {
+    const { t, locationId, stockRow, addProduct } = await setup()
+    const { variantIds } = await addProduct("Kazimir", { "41": 6 }, "BB-KZ")
+    await t.run(async (ctx) => {
+      const r = (await ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", variantIds[0])).first())!
+      await ctx.db.patch(r._id, { virtual: 6 })
+      await ctx.db.insert("stockLogs", { variantId: variantIds[0], locationId, bucket: "virtual", change: -4, reason: "Received PO-0027 (GRN-26)", note: "4 test (fake) pairs replaced by real stock", byName: "Rafi", at: NOW })
+    })
+    const r = await t.mutation(internal.stockCheck.undoReceiptFakeSwap, {})
+    expect(r).toMatchObject({ lines: 1, pairs: 4 })
+    expect(await stockRow(variantIds[0])).toMatchObject({ available: 10, virtual: 10 })
+    expect((await t.mutation(internal.stockCheck.undoReceiptFakeSwap, {})).lines).toBe(0)
   })
 
   it("a search finds a brand-new product with no stock, even on the 'not counted' tab", async () => {

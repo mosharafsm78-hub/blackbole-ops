@@ -133,7 +133,7 @@ describe("delete purchase", () => {
 describe("fake (test) pairs and the real purchase", () => {
   const webVariant = (sku: string, size: string, testQty?: number) => ({ sku, title: size, options: { Size: size }, price: 1500, fullPrice: 1500, compareAt: null, cost: 700, weightKg: 0.5, ...(testQty ? { testQty } : {}) })
 
-  it("5 fake pairs, then 10 real received on the purchase: 10 in stock, none fake (never 15)", async () => {
+  it("5 fake pairs, then 10 real received on the purchase: 10 real added, the 5 fake stay until the team removes them (Emon, 13 Dec)", async () => {
     const { t, as, locationId, supplierId } = await setup()
     const productId = await as.mutation(api.website.createProduct, {
       title: "Cloud Test", handle: "", html: "", vendor: "BlackBole", type: "Sneakers", tags: [], seo: { title: "", description: "" }, options: ["Size"], images: [], mf: {},
@@ -146,7 +146,7 @@ describe("fake (test) pairs and the real purchase", () => {
       supplierId, locationId, lines: [{ variantId, orderedQty: 10, unitCost: 500 }], discount: 0, shippingCost: 0, otherCost: 0, status: "ordered", supplierRef: "PI-9", invoiceFile: await fakeFile(t),
     })
     await as.mutation(api.purchasing.receivePO, { id, costMode: "keep", lines: [{ variantId, qty: 10, damaged: 0 }] })
-    expect(await stockOf(t, variantId)).toMatchObject({ available: 10, virtual: 0 })
+    expect(await stockOf(t, variantId)).toMatchObject({ available: 15, virtual: 5 })
   })
 
   it("creating the same product again in a purchase is refused; new sizes on it are fine", async () => {

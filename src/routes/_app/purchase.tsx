@@ -540,9 +540,7 @@ function ReceiveDialog({ po, open, onOpenChange }: { po: Data["po"]; open: boole
           <div className="space-y-3 py-4 text-center">
             <p className="text-lg font-semibold">Received — GRN-{done.code}</p>
             <p className="text-sm text-muted-foreground">
-              {done.replaced
-                ? `${done.added ?? 0} new pairs added to Available. ${done.replaced} pairs were already on sale as fake stock: they are real now, so Available didn't go up for them.`
-                : "Stock is updated."}{" "}
+              {`${done.added ?? 0} real pairs added to Available.`}{" "}
               Print barcode labels for the received pieces:
             </p>
             <Button asChild><a href={`/labels?receipt=${done.receiptId}`} target="_blank" rel="noreferrer"><Printer className="size-4" /> Print labels</a></Button>

@@ -121,26 +121,16 @@ export async function bumpStock(
   })
 }
 
-/** Real pairs arriving (a received purchase or a stock-in). Test (fake) pairs were placeholders for exactly these pairs,
- *  so each received pair first replaces one placeholder: only the rest is new stock. (Sales never lower the placeholder
- *  count, so pairs sold from placeholders are covered too.) Without this the website would show real + fake together. */
+/** Real pairs arriving (a received purchase or a stock-in). They are added to Available as real stock. Fake pairs are
+ *  never touched here: Emon's rule (13 Dec 2026) is that only the team removes fake pairs, by hand, when they choose.
+ *  (Before that, each received pair first replaced a fake pair, which made purchases look like they added nothing.) */
 export async function receiveAvailable(
   ctx: MutationCtx,
   args: { variantId: Id<"variants">; locationId: Id<"locations">; qty: number; reason: string; byName: string; receiptId?: Id<"receipts"> },
 ) {
   if (args.qty <= 0) return { replaced: 0, added: 0 }
-  const row = await getStockRow(ctx, args.variantId, args.locationId)
-  const fake = Math.max(0, (row as any).virtual ?? 0)
-  const absorb = Math.min(fake, args.qty)
-  if (absorb > 0) {
-    await ctx.db.patch(row._id, { virtual: fake - absorb })
-    await ctx.db.insert("stockLogs", {
-      variantId: args.variantId, locationId: args.locationId, bucket: "virtual", change: -absorb, reason: args.reason,
-      note: `${absorb} test (fake) pair${absorb === 1 ? "" : "s"} replaced by real stock`, byName: args.byName, receiptId: args.receiptId, at: Date.now(),
-    })
-  }
-  await bumpStock(ctx, { variantId: args.variantId, locationId: args.locationId, bucket: "available", change: args.qty - absorb, reason: args.reason, byName: args.byName, receiptId: args.receiptId })
-  return { replaced: absorb, added: args.qty - absorb }
+  await bumpStock(ctx, { variantId: args.variantId, locationId: args.locationId, bucket: "available", change: args.qty, reason: args.reason, byName: args.byName, receiptId: args.receiptId })
+  return { replaced: 0, added: args.qty }
 }
 
 export const invoiceLabel = (o: { invoiceNo: number; invoiceCode?: string }) => o.invoiceCode ?? `BB-${o.invoiceNo}`
