@@ -45,11 +45,11 @@ function StockCheckPage() {
       <PageHeader title="Stock check" sub="Count the pairs really in hand. Whatever the system shows beyond that is marked as fake stock." />
       <div className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
         <b className="text-foreground">How it works.</b> Type the number of pairs you can physically see for each size. The rest is fake stock:
-        it stays on the website and in orders exactly as before, but the target plan and the stock reports treat it as <b>not in hand</b>. When
-        a purchase is received the real count rises by itself, so fake stock turns real with nothing more to do.
-        <br /><b className="text-foreground">New fake products:</b> type the pairs in “Add fake pairs” and press the button. They are added to the stock
+        it stays on the website and in orders exactly as before, but the target plan and the stock reports treat it as <b>not in hand</b>. A
+        received purchase adds real pairs only; fake pairs stay until the team removes them here.
+        <br /><b className="text-foreground">New fake products:</b> type the pairs in “Fake pairs + / −” and press Save fake pairs. They are added to the stock
         <i> and</i> marked as fake in one step, with no counting needed. (Adding stock any other way, for example an Inventory adjustment, shows up
-        here as “Not counted” so it gets checked.)
+        here as “Not counted” so it gets checked.) <b className="text-foreground">Removing fake pairs:</b> type a minus number, like −4, and press Save fake pairs.
       </div>
       {summary && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -97,6 +97,7 @@ function ProductCard({ p }: { p: Product }) {
   const save = useMutation(api.stockCheck.saveCounts)
   const mark = useMutation(api.stockCheck.markProduct)
   const addTest = useMutation(api.stockCheck.addTestStock)
+  const removeTest = useMutation(api.stockCheck.removeTestStock)
   const skip = useMutation(api.stockCheck.skipProduct)
   const del = useMutation(api.stockCheck.deleteProduct)
   const [confirmDel, setConfirmDel] = useState(false)
@@ -108,7 +109,9 @@ function ProductCard({ p }: { p: Product }) {
   const [busy, setBusy] = useState(false)
   const val = (l: Product["lines"][number]) => draft[key(l)] ?? String(l.real)
   const changed = p.lines.filter((l) => draft[key(l)] !== undefined && Number(draft[key(l)]) !== l.real)
+  // One box per size: a plain number adds fake pairs, a minus number (e.g. -4) removes that many fake pairs
   const toAdd = p.lines.filter((l) => Number(add[key(l)]) > 0).map((l) => ({ variantId: l.variantId, locationId: l.locationId, qty: Number(add[key(l)]) }))
+  const toRemove = p.lines.filter((l) => Number(add[key(l)]) < 0).map((l) => ({ variantId: l.variantId, locationId: l.locationId, qty: -Number(add[key(l)]) }))
   const needsSave = changed.length > 0 || p.lines.some((l) => !l.counted && draft[key(l)] === undefined) // "all good" still counts as counted
   // Products in more than one colour get a Color column; every line shows its SKU so two "44"s can always be told apart.
   const hasColor = p.lines.some((l) => l.color)
@@ -164,7 +167,7 @@ function ProductCard({ p }: { p: Product }) {
       <div className="mt-3 overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[420px] text-sm">
           <thead className="bg-muted/50 text-xs text-muted-foreground">
-            <tr><th className="px-3 py-1.5 text-left font-medium">Size</th>{hasColor && <th className="px-3 py-1.5 text-left font-medium">Color</th>}<th className="px-3 py-1.5 text-left font-medium">Where</th><th className="px-3 py-1.5 text-right font-medium">System</th><th className="px-3 py-1.5 text-right font-medium">Really in hand</th><th className="px-3 py-1.5 text-right font-medium">Fake</th><th className="px-3 py-1.5 text-right font-medium">Add fake pairs</th><th className="w-10 px-2 py-1.5"></th></tr>
+            <tr><th className="px-3 py-1.5 text-left font-medium">Size</th>{hasColor && <th className="px-3 py-1.5 text-left font-medium">Color</th>}<th className="px-3 py-1.5 text-left font-medium">Where</th><th className="px-3 py-1.5 text-right font-medium">System</th><th className="px-3 py-1.5 text-right font-medium">Really in hand</th><th className="px-3 py-1.5 text-right font-medium">Fake</th><th className="px-3 py-1.5 text-right font-medium">Fake pairs + / −</th><th className="w-10 px-2 py-1.5"></th></tr>
           </thead>
           <tbody>
             {p.lines.map((l, i) => {
@@ -185,7 +188,7 @@ function ProductCard({ p }: { p: Product }) {
                   </td>
                   <td className={cn("px-3 py-1.5 text-right tabular-nums", fake > 0 && "font-semibold text-tone-amber")}>{fake}</td>
                   <td className="px-3 py-1.5 text-right">
-                    <Input type="number" inputMode="numeric" min={0} placeholder="+" value={add[key(l)] ?? ""} onChange={(e) => setAdd({ ...add, [key(l)]: e.target.value })} className="ml-auto h-8 w-20 text-right tabular-nums" disabled={busy} aria-label={`Test pairs to add for ${p.name} size ${label(l)}`} />
+                    <Input type="number" inputMode="numeric" min={-l.fake} placeholder="+ / −" value={add[key(l)] ?? ""} onChange={(e) => setAdd({ ...add, [key(l)]: e.target.value })} className="ml-auto h-8 w-20 text-right tabular-nums" disabled={busy} aria-label={`Fake pairs to add or remove for ${p.name} size ${label(l)}`} />
                   </td>
                   <td className="px-2 py-1.5 text-right">
                     <Button size="sm" variant="ghost" disabled={busy} title={`Delete size ${label(l)}`} aria-label={`Delete size ${label(l)}`} data-testid="delete-size" className="h-8 px-2 text-tone-red hover:bg-tone-red/10" onClick={() => setSizeDel(l)}>✕</Button>
@@ -215,9 +218,12 @@ function ProductCard({ p }: { p: Product }) {
       </div>
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <Button
-          size="sm" variant="outline" disabled={busy || toAdd.length === 0}
-          onClick={() => void run(() => addTest({ items: toAdd }), `Added ${toAdd.reduce((t, i) => t + i.qty, 0)} fake pairs to ${p.name}`)}
-        >Add fake pairs</Button>
+          size="sm" variant="outline" disabled={busy || (toAdd.length === 0 && toRemove.length === 0)}
+          onClick={() => void run(async () => {
+            if (toRemove.length) await removeTest({ items: toRemove })
+            if (toAdd.length) await addTest({ items: toAdd })
+          }, [toAdd.length ? `added ${toAdd.reduce((t, i) => t + i.qty, 0)}` : "", toRemove.length ? `removed ${toRemove.reduce((t, i) => t + i.qty, 0)}` : ""].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase()) + ` fake pairs · ${p.name}`)}
+        >Save fake pairs</Button>
         <Button size="sm" disabled={busy || !needsSave} onClick={() => void run(() => save({ items: p.lines.map((l) => ({ variantId: l.variantId, locationId: l.locationId, real: Number(val(l)) })) }), `Saved the count for ${p.name}`)}>Save count</Button>
       </div>
     </section>

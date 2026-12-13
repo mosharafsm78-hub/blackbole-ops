@@ -178,6 +178,16 @@ describe("adding test stock, and when it earns a purchase", () => {
     expect(line).toMatchObject({ system: 25, fake: 5, real: 20 })
   })
 
+  it("the team removes fake pairs by hand: Available and the fake count go down together, real pairs never", async () => {
+    const { asAdmin, addProduct, locationId, stockRow } = await setup()
+    const { variantIds } = await addProduct("Kazimir", { "41": 6 }, "BB-KZR")
+    await asAdmin.mutation(api.stockCheck.addTestStock, { items: [{ variantId: variantIds[0], locationId, qty: 4 }] })
+    expect(await stockRow(variantIds[0])).toMatchObject({ available: 10, virtual: 4 })
+    await expect(asAdmin.mutation(api.stockCheck.removeTestStock, { items: [{ variantId: variantIds[0], locationId, qty: 5 }] })).rejects.toThrow(/only 4 fake/)
+    await asAdmin.mutation(api.stockCheck.removeTestStock, { items: [{ variantId: variantIds[0], locationId, qty: 3 }] })
+    expect(await stockRow(variantIds[0])).toMatchObject({ available: 7, virtual: 1 })
+  })
+
   it("undoes old receipts that turned fake pairs real: fake pairs back, purchased pairs added, once only", async () => {
     const { t, locationId, stockRow, addProduct } = await setup()
     const { variantIds } = await addProduct("Kazimir", { "41": 6 }, "BB-KZ")

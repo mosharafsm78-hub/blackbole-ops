@@ -225,6 +225,27 @@ export const markAddedFake = internalMutation({
   },
 })
 
+/** Removes fake (not-in-hand) pairs by hand: Available and the fake count go down together, real pairs are never
+ *  touched. Only the team does this (Emon, 13 Dec 2026): Ops never removes fake pairs by itself. */
+export const removeTestStock = mutation({
+  args: { items: v.array(v.object({ variantId: v.id("variants"), locationId: v.id("locations"), qty: v.number() })) },
+  handler: async (ctx, { items }) => {
+    const me = await requirePerm(ctx, "inventory.adjust")
+    if (items.length === 0 || items.length > 100) throw new ConvexError("Remove fake pairs from between 1 and 100 sizes at a time.")
+    for (const i of items) {
+      if (!Number.isInteger(i.qty) || i.qty <= 0) throw new ConvexError("Fake pairs to remove must be a whole number above zero.")
+      const row = await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", i.variantId).eq("locationId", i.locationId)).unique()
+      const fake = row ? fakeOf(row) : 0
+      const sku = (await ctx.db.get(i.variantId))?.sku ?? "this size"
+      if (!row || i.qty > fake) throw new ConvexError(`${sku} has only ${fake} fake pair${fake === 1 ? "" : "s"} here`)
+      await ctx.db.patch(row._id, { available: row.available - i.qty, virtual: Math.max(0, row.virtual ?? 0) - i.qty })
+      await ctx.db.insert("stockLogs", { variantId: i.variantId, locationId: i.locationId, bucket: "available", change: -i.qty, reason: "Fake pairs removed", note: "by hand", byName: me.staff.name, at: Date.now() })
+      await ctx.db.insert("stockLogs", { variantId: i.variantId, locationId: i.locationId, bucket: "virtual", change: -i.qty, reason: "Fake pairs removed", note: "by hand", byName: me.staff.name, at: Date.now() })
+      await marketingChanged(ctx, { variantId: i.variantId })
+    }
+  },
+})
+
 export const addTestStock = mutation({
   args: { items: v.array(v.object({ variantId: v.id("variants"), locationId: v.id("locations"), qty: v.number() })) },
   handler: async (ctx, { items }) => {
