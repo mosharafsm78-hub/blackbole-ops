@@ -535,6 +535,7 @@ export const receivePO = mutation({
       byName: me.staff.name, at: Date.now(),
     })
     const poLabel = `PO-${String(po.code).padStart(4, "0")}`
+    let replaced = 0, added = 0 // received pairs that turned fake (already on sale) pairs real / that are new on sale
     for (const g of grnItems) {
       const vr = await ctx.db.get(g.variantId)
       if (vr && a.costMode !== "keep" && g.qty > 0) {
@@ -547,7 +548,10 @@ export const receivePO = mutation({
         await ctx.db.patch(g.variantId, { purchasePrice: Math.round(newCost * 100) / 100 })
         await marketingChanged(ctx, { variantId: g.variantId })
       }
-      if (g.qty > 0) await receiveAvailable(ctx, { variantId: g.variantId, locationId: po.locationId, qty: g.qty, reason: `Received ${poLabel} (GRN-${code})`, byName: me.staff.name, receiptId })
+      if (g.qty > 0) {
+        const r = await receiveAvailable(ctx, { variantId: g.variantId, locationId: po.locationId, qty: g.qty, reason: `Received ${poLabel} (GRN-${code})`, byName: me.staff.name, receiptId })
+        replaced += r.replaced; added += r.added
+      }
       if (g.damaged) await bumpStock(ctx, { variantId: g.variantId, locationId: po.locationId, bucket: "damaged", change: g.damaged, reason: `Arrived damaged ${poLabel} (GRN-${code})`, byName: me.staff.name, receiptId })
     }
     for (const sp of (a.splits ?? []).filter((x) => x.qty > 0 && x.locationId !== po.locationId)) {
@@ -573,7 +577,7 @@ export const receivePO = mutation({
         await awardPoints(ctx, { staffName: me.staff.name, ruleKey: "fulfillment.po_late", label: `${poLabel} fully received after its expected date` })
       }
     }
-    return { code, receiptId }
+    return { code, receiptId, replaced, added }
   },
 })
 

@@ -427,3 +427,4 @@ export const setProductWeight = internalMutation({
     return { updated: vs.length }
   },
 })
+

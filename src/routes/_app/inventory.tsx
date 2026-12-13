@@ -110,7 +110,10 @@ function InventoryPage() {
                               ))}
                             </div>
                           </td>
-                          <td className={cn("p-3 text-right font-semibold tabular-nums", r.available < 0 ? "text-tone-red" : r.available <= 2 ? "text-tone-amber" : "")}>{r.available}</td>
+                          <td className={cn("p-3 text-right font-semibold tabular-nums", r.available < 0 ? "text-tone-red" : r.available <= 2 ? "text-tone-amber" : "")}>
+                            {r.available}
+                            {r.fake > 0 && <div className="text-xs font-normal text-muted-foreground">{r.fake} fake</div>}
+                          </td>
                           <td className="p-3 text-right tabular-nums">{r.processing}</td>
                           <td className="p-3 text-right tabular-nums">{r.inTransit}</td>
                           <td className="p-3 text-right tabular-nums">{r.returning}</td>

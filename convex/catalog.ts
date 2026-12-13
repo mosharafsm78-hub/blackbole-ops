@@ -20,8 +20,8 @@ const variantInput = v.object({
   active: v.boolean(),
 })
 
-type StockSum = { available: number; processing: number; inTransit: number; returning: number; damaged: number }
-const emptySum = (): StockSum => ({ available: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0 })
+type StockSum = { available: number; processing: number; inTransit: number; returning: number; damaged: number; fake: number }
+const emptySum = (): StockSum => ({ available: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0, fake: 0 })
 
 async function stockByVariant(ctx: any, locationId?: Id<"locations">) {
   const rows: Doc<"stock">[] = locationId
@@ -35,6 +35,7 @@ async function stockByVariant(ctx: any, locationId?: Id<"locations">) {
     s.inTransit += r.inTransit
     s.returning += r.returning
     s.damaged += r.damaged
+    s.fake += fakeOf(r) // fake pairs inside Available (not in hand)
     map.set(r.variantId, s)
   }
   return map

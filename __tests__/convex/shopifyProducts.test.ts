@@ -76,7 +76,7 @@ describe("Ops → Shopify product creation", () => {
     await t.action(internal.shopifyStock.flush, {})
     expect(calls.some((c) => c.q.includes("productSet"))).toBe(false)
     const bulk = calls.find((c) => c.q.includes("productVariantsBulkCreate"))!
-    expect(bulk.v.v.map((x: any) => x.sku)).toEqual(["BB-TP-42"])
+    expect(bulk.v.v.map((x: any) => x.inventoryItem.sku)).toEqual(["BB-TP-42"]) // bulk create takes the SKU on the inventory item
   })
 
   it("once Shopify holds the photo, Ops points at Shopify's copy and deletes its own file", async () => {

@@ -1,0 +1,19 @@
+# Runs every Ops test (including the end-to-end stock check in __tests__/convex/stockFlows.test.ts) on each push,
+# so a change that breaks a stock path shows a red cross on GitHub instead of reaching the team silently.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx vitest run

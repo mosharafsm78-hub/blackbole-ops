@@ -113,6 +113,9 @@ crons.interval("website best sellers", { hours: 6 }, internal.website.salesTick,
 // product that fell out of sync before sync was on, or whose one push attempt failed, would sit wrong forever
 // with nothing to re-check it. This runs the same full repair as "Push all now" every night.
 // 3:30 Asia/Dhaka (UTC+6) = 21:30 UTC — off-peak, well clear of the midnight BD rollover other crons use.
+// Stock self-check: Processing / In transit / Returning that drifted from the open orders are put right every
+// night (each change is a line on Inventory → Movements).
+crons.daily("stock self-check: order buckets", { hourUTC: 21, minuteUTC: 15 }, internal.catalog.repairOrderBuckets, {})
 crons.daily("shopify stock nightly repair", { hourUTC: 21, minuteUTC: 30 }, internal.shopifyStock.nightlyReconcile, {})
 
 // Every 30 min: compare Shopify's stock with Ops and re-queue any size that differs (hand edits in Shopify, failed pushes).

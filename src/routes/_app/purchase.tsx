@@ -517,7 +517,7 @@ function ReceiveDialog({ po, open, onOpenChange }: { po: Data["po"]; open: boole
   const [costMode, setCostMode] = useState<"average" | "latest" | "keep">("average")
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
-  const [done, setDone] = useState<{ code: number; receiptId: string } | null>(null)
+  const [done, setDone] = useState<{ code: number; receiptId: string; replaced?: number; added?: number } | null>(null)
   const outlets = (useQuery(api.team.listLocations) ?? []).filter((l) => l.isOutlet && l.active)
   const [split, setSplit] = useState<Record<string, Record<string, number>>>({}) // variantId → outletId → pairs
   useEffect(() => {
@@ -539,7 +539,12 @@ function ReceiveDialog({ po, open, onOpenChange }: { po: Data["po"]; open: boole
         {done ? (
           <div className="space-y-3 py-4 text-center">
             <p className="text-lg font-semibold">Received — GRN-{done.code}</p>
-            <p className="text-sm text-muted-foreground">Stock is updated. Print barcode labels for the received pieces:</p>
+            <p className="text-sm text-muted-foreground">
+              {done.replaced
+                ? `${done.added ?? 0} new pairs added to Available. ${done.replaced} pairs were already on sale as fake stock: they are real now, so Available didn't go up for them.`
+                : "Stock is updated."}{" "}
+              Print barcode labels for the received pieces:
+            </p>
             <Button asChild><a href={`/labels?receipt=${done.receiptId}`} target="_blank" rel="noreferrer"><Printer className="size-4" /> Print labels</a></Button>
           </div>
         ) : (
@@ -597,7 +602,7 @@ function ReceiveDialog({ po, open, onOpenChange }: { po: Data["po"]; open: boole
                 const lines = pending.map((i) => ({ variantId: i.variantId, qty: qty[i.variantId] ?? 0, damaged: dmg[i.variantId] ?? 0 }))
                 const splits = Object.entries(split).flatMap(([variantId, m]) => Object.entries(m).filter(([, n]) => n > 0).map(([locationId, n]) => ({ variantId: variantId as Id<"variants">, locationId: locationId as Id<"locations">, qty: Math.min(n, qty[variantId] ?? 0) })))
                 const r = await receive({ id: po._id, lines, costMode, note: note || undefined, splits: splits.length ? splits : undefined })
-                setDone({ code: r.code, receiptId: r.receiptId })
+                setDone({ code: r.code, receiptId: r.receiptId, replaced: r.replaced, added: r.added })
                 toast.success(`Received ${total} pcs into stock`)
               } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
             }}>Receive into stock</Button>

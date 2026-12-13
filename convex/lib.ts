@@ -128,7 +128,7 @@ export async function receiveAvailable(
   ctx: MutationCtx,
   args: { variantId: Id<"variants">; locationId: Id<"locations">; qty: number; reason: string; byName: string; receiptId?: Id<"receipts"> },
 ) {
-  if (args.qty <= 0) return
+  if (args.qty <= 0) return { replaced: 0, added: 0 }
   const row = await getStockRow(ctx, args.variantId, args.locationId)
   const fake = Math.max(0, (row as any).virtual ?? 0)
   const absorb = Math.min(fake, args.qty)
@@ -140,6 +140,7 @@ export async function receiveAvailable(
     })
   }
   await bumpStock(ctx, { variantId: args.variantId, locationId: args.locationId, bucket: "available", change: args.qty - absorb, reason: args.reason, byName: args.byName, receiptId: args.receiptId })
+  return { replaced: absorb, added: args.qty - absorb }
 }
 
 export const invoiceLabel = (o: { invoiceNo: number; invoiceCode?: string }) => o.invoiceCode ?? `BB-${o.invoiceNo}`
