@@ -153,6 +153,44 @@ describe("profit page", () => {
     expect(r.outcomes.delivered.productCost).toBe(700)
   })
 
+  it("shows the cash that came in and went out, and every taka between profit and cash adds up", async () => {
+    const { t, as, order } = await setup()
+    await t.mutation(internal.profit.saveSpend, { days: ["2026-11-10"], info: {}, rows: [{ day: "2026-11-10", accountId: "1", campaignId: "111", campaignName: "Veyron sale", spend: 900 }] })
+    const d = await order("Website", "111", "delivered_paid", { consignmentId: "C1", courierCost: 105 })
+    await order("Website", "111", "in_transit", { consignmentId: "C2", courierFee: 110 })
+    await order("Website", "111", "cancelled")
+    const at = Date.parse("2026-11-12T12:00:00+06:00")
+    await t.run(async (ctx) => {
+      await ctx.db.insert("payments", { orderId: d as any, method: "bKash", amount: 200, byName: "x", at })
+      await ctx.db.insert("pathaoInvoices", { invoiceId: "I1", createdAt: at, collected: 1790, deliveryFee: 90, codFee: 15, discount: 0, totalFee: 105, receivable: 1685, status: "paid", parcels: 1, matched: 1, syncedAt: at })
+      await ctx.db.insert("pathaoInvoices", { invoiceId: "I2", createdAt: at, collected: 500, deliveryFee: 90, codFee: 5, discount: 0, totalFee: 95, receivable: 405, status: "unpaid", parcels: 1, matched: 0, syncedAt: at })
+      await ctx.db.insert("supplierPayments", { amount: 7000, method: "Cash", byName: "x", at })
+      const vr = (await ctx.db.query("variants").collect())[0]
+      const loc = (await ctx.db.query("locations").collect())[0]
+      await ctx.db.insert("outletSales", { locationId: loc._id, variantId: vr._id, sku: vr.sku, productName: "Veyron Loafer", title: "42", qty: 1, unitPrice: 2000, unitCost: 700, soldAt: at, byName: "x", at })
+    })
+    const from = Date.parse("2026-11-01T00:00:00+06:00"), to = Date.parse("2026-11-30T23:59:59+06:00")
+    const r = await as.action(api.profit.report, { from, to })
+    const c = r.cash
+    expect(c.pathao.received).toBe(1685)
+    expect(c.pathao.owed).toBe(405)
+    expect(c.prepaid).toBe(200)
+    expect(c.outlet.revenue).toBe(2000)
+    expect(c.suppliers.paid).toBe(7000)
+    expect(c.meta).toBe(900) // every taka of Meta, including the order still on the way
+    expect(c.packaging).toBe(100) // two parcels sent
+    expect(c.netBeforeFixed).toBeCloseTo(1685 + 200 + 2000 - 7000 - 900 - 100, 5)
+    expect(c.net).toBeCloseTo(c.netBeforeFixed - r.fixed.period, 5)
+    const b = c.bridge
+    expect(b.metaHeld).toBeCloseTo(-300, 5)
+    expect(b.stockNotSold).toBeCloseTo(-(7000 - 700 - 700), 5)
+    expect(b.outletProfit).toBe(1300)
+    expect(b.packOnTheWay).toBe(-50)
+    // sales timing: paid to us 1685 + 200, earned on these orders 1990 − 105
+    expect(b.salesTiming).toBeCloseTo(1685 + 200 - (1990 - 105), 1)
+    expect(r.totals.netProfit + b.stockNotSold + b.outletProfit + b.metaHeld + b.packOnTheWay + b.salesTiming).toBeCloseTo(c.net, 1)
+  })
+
   it("treats a product marked pre-order as not arrived, even with no order in the Pre-Order tab", async () => {
     const { t, as, order } = await setup()
     const p = (await t.run((ctx) => ctx.db.query("products").collect()))[0]

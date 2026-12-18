@@ -189,6 +189,8 @@ function Report({ d }: { d: any }) {
         </section>
       </div>
 
+      {d.cash && <CashFlow d={d} beforeFixed={beforeFixed} />}
+
       {/* ---------- by outcome ---------- */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {(["delivered", "returned", "cancelled", "open"] as Outcome[]).map((k) => {
@@ -216,6 +218,47 @@ function Report({ d }: { d: any }) {
       <Products rows={d.products} />
       <Orders rows={d.orders} total={d.ordersTotal} />
     </>
+  )
+}
+
+/** Money that really came in and went out in these days (cash), next to the profit, and what makes them differ. */
+function CashFlow({ d, beforeFixed }: { d: any; beforeFixed: number }) {
+  const c = d.cash, b = c.bridge
+  const fixed = d.manager && d.fixed ? d.fixed.period : 0
+  const net = d.manager ? c.net : c.netBeforeFixed
+  const usd = (d.sync?.accounts ?? []).find((a: any) => a.currency && a.currency !== "BDT" && !a.error)
+  return (
+    <section className="rounded-xl border bg-card p-5">
+      <h2 className="text-sm font-semibold">Cash in and out</h2>
+      <p className="mb-3 text-xs text-muted-foreground">Money that actually came in and left the business from {d.fromDay} to {d.toDay}, including stock bought and every taka of Meta.</p>
+      <div className="grid gap-x-8 lg:grid-cols-2">
+        <div className="divide-y text-sm">
+          <Line label="Pathao paid us" sub={`${c.pathao.payouts} payouts, ${c.pathao.parcels} parcels, after Pathao's fees of ${taka(Math.round(c.pathao.fees))}`} n={c.pathao.received} />
+          <Line label="Paid in advance" sub="bKash and card payments on these days' orders" n={c.prepaid} />
+          <Line label="Outlet sales" sub={`${c.outlet.pairs} pairs sold at the outlets`} n={c.outlet.revenue} />
+          <Line label="Paid to suppliers" sub={`${c.suppliers.payments} payments for stock`} n={-c.suppliers.paid} />
+          <Line label="Meta, all of it" sub={`incl. orders still in progress and pre-orders${usd ? `; dollars at ৳${usd.rate} per $1` : ""}`} n={-c.meta} />
+          <Line label="Packaging" sub={`${taka(d.packaging)} for every parcel sent (estimate)`} n={-c.packaging} />
+          {fixed > 0 && <Line label="Fixed costs" sub="salary, rent and other, from Settings (estimate)" n={-fixed} />}
+          <Line label="Net cash" n={net} total big />
+        </div>
+        <div className="mt-4 lg:mt-0">
+          <div className="text-xs font-medium text-muted-foreground">Why cash and profit differ</div>
+          <div className="mt-1 divide-y text-xs">
+            <Line label={d.manager ? "Net profit" : "Profit before fixed costs"} n={d.manager ? d.totals.netProfit : beforeFixed} total />
+            <Line label="Pairs bought, not sold yet" sub="paid to suppliers minus the cost of pairs sold; still stock" n={b.stockNotSold} />
+            <Line label="Meta on orders not finished" sub="in progress and pre-orders; counted in profit when they finish" n={b.metaHeld} />
+            <Line label="Outlet sales" sub="profit on outlet sales; the profit above is online orders" n={b.outletProfit} />
+            <Line label="Boxes on parcels still on the way" n={b.packOnTheWay} />
+            <Line label="Pathao payout timing" sub="Pathao pays a few days after delivery, so some payouts are for earlier orders" n={b.salesTiming} />
+            <Line label="Net cash" n={net} total />
+          </div>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Pathao still owes {taka(Math.round(c.pathao.owed))} on {c.pathao.owedInvoices} unpaid invoices. Purchases made in these days: {taka(Math.round(c.purchases.total))}, {taka(Math.round(c.purchases.due))} still to pay suppliers.
+          </p>
+        </div>
+      </div>
+    </section>
   )
 }
 

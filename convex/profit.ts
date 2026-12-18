@@ -127,13 +127,21 @@ export const ordersPage = internalQuery({
   args: { from: v.number(), to: v.number(), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, { from, to, cursor }) => {
     const page = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", from).lte("createdAt", to)).paginate({ cursor, numItems: 400 })
+    // money paid to us before delivery (bKash, card, outlet cash...): Pathao only collects what's left
+    const prepaid = new Map<string, number>()
+    for (const o of page.page) {
+      if (o.deletedAt) continue
+      const ps = await ctx.db.query("payments").withIndex("by_order", (q) => q.eq("orderId", o._id)).collect()
+      const n = ps.filter((x) => x.method !== "Cash On Delivery").reduce((t, x) => t + x.amount, 0)
+      if (n) prepaid.set(o._id as string, n)
+    }
     return {
       isDone: page.isDone, cursor: page.continueCursor,
       rows: page.page.filter((o) => !o.deletedAt).map((o) => ({
         id: o._id as string, invoice: o.externalName || o.invoiceCode || `BB-${o.invoiceNo}`, createdAt: o.createdAt, status: o.status, source: o.source,
         campaignId: o.campaignId ?? null, customer: o.customerName, total: o.total, isExchange: !!o.isExchange,
         consignmentId: o.consignmentId ?? null, courierCost: o.courierCost ?? null, courierFee: o.courierFee ?? null,
-        courierCollected: o.courierCollected ?? null, courierPaid: !!o.courierPaid, preOrder: !!o.preOrder,
+        courierCollected: o.courierCollected ?? null, courierPaid: !!o.courierPaid, preOrder: !!o.preOrder, prepaid: prepaid.get(o._id as string) ?? 0,
         items: o.items.map((i) => ({ variantId: (i.variantId as string | undefined) ?? null, sku: i.sku, name: i.name.trim(), attrs: i.attrs ?? "", qty: i.qty, value: i.price * i.qty - i.discount })),
       })),
     }
@@ -157,6 +165,30 @@ export const refData = internalQuery({
     const costs = { salary: 0, rent: 0, other: 0, ...DEFAULT_COSTS, ...((await getSetting<MonthlyCosts>(ctx, "monthlyCosts")) ?? {}) }
     const sync = await getSetting<any>(ctx, "metaSpendSync")
     return { spend, costList, preList, costs, sync }
+  },
+})
+
+/** Money that actually moved in these days: Pathao payouts, outlet sales and what was paid to suppliers. */
+export const cashData = internalQuery({
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, { from, to }) => {
+    const inv = await ctx.db.query("pathaoInvoices").withIndex("by_created", (q) => q.gte("createdAt", from).lte("createdAt", to)).collect()
+    const paid = inv.filter((i) => String(i.status).toLowerCase() === "paid")
+    const unpaid = inv.filter((i) => String(i.status).toLowerCase() !== "paid")
+    const sales = (await ctx.db.query("outletSales").withIndex("by_sold", (q) => q.gte("soldAt", from).lte("soldAt", to)).collect()).filter((x) => !x.undoneAt)
+    const sp = (await ctx.db.query("supplierPayments").collect()).filter((x) => x.at >= from && x.at <= to)
+    // what the purchases made in these days cost, to set against what was paid
+    const pos = (await ctx.db.query("purchaseOrders").withIndex("by_created", (q) => q.gte("createdAt", from).lte("createdAt", to)).collect()).filter((p) => p.status !== "cancelled" && p.status !== "draft")
+    const sum = (xs: any[], f: (x: any) => number) => xs.reduce((t, x) => t + (f(x) || 0), 0)
+    return {
+      pathao: {
+        payouts: paid.length, parcels: sum(paid, (i) => i.parcels), collected: sum(paid, (i) => i.collected), fees: sum(paid, (i) => i.totalFee), received: sum(paid, (i) => i.receivable),
+        owed: sum(unpaid, (i) => i.receivable), owedInvoices: unpaid.length,
+      },
+      outlet: { sales: sales.length, pairs: sum(sales, (x) => x.qty), revenue: sum(sales, (x) => x.qty * x.unitPrice), cost: sum(sales, (x) => x.qty * x.unitCost) },
+      suppliers: { payments: sp.length, paid: sum(sp, (x) => x.amount) },
+      purchases: { orders: pos.length, total: sum(pos, (p) => p.total), paid: sum(pos, (p) => p.paid), due: sum(pos, (p) => p.due) },
+    }
   },
 })
 
@@ -281,7 +313,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     rows.push({
       id: o.id, invoice: o.invoice, createdAt: o.createdAt, status: o.status, outcome, source: o.source, customer: o.customer,
       stage: outcome !== "open" ? null : !o.consignmentId && o.status !== "in_transit" && (heldCancel || preFlag(o)) ? "preorder" : stageOf(o.status, o.consignmentId),
-      heldCancel, isExchange: !!o.isExchange,
+      heldCancel, isExchange: !!o.isExchange, prepaid: o.prepaid ?? 0,
       campaign: camp ? camp.name : null, campaignTag: o.campaignId, value: o.total,
       metaBasis: camp ? (shared ? "campaign+day" : "campaign") : shared ? "day" : "none",
       items: o.items.map((i: any) => `${i.name}${i.attrs ? ` - ${i.attrs}` : ""}${i.qty > 1 ? ` ×${i.qty}` : ""}`),
@@ -396,6 +428,38 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     expectedProfit: enough && pShipDel != null ? Math.round(expected) : null,
     basis: { deliveredShare: pShipDel == null ? null : r2(pShipDel), cancelledShare: pCancel == null ? null : r2(pCancel), finished: fin.d + fin.r + fin.c },
   }
+  // 8. Cash: money that actually came in and went out in these days, and why it differs from profit
+  const cd: any = await ctx.runQuery(internal.profit.cashData, { from, to })
+  const prepaid = rows.filter((r) => r.outcome !== "cancelled").reduce((t, r) => t + (r.prepaid ?? 0), 0)
+  const packCash = rows.reduce((t, r) => t + r.packaging, 0) // every parcel sent, finished or still on the way
+  const packProfit = outcomes.delivered.packaging + outcomes.returned.packaging + outcomes.cancelled.packaging
+  const cogsOnline = outcomes.delivered.productCost + outcomes.returned.productCost
+  const revProfit = outcomes.delivered.revenue + outcomes.returned.revenue
+  const courierProfit = outcomes.delivered.courier + outcomes.returned.courier + outcomes.cancelled.courier
+  const cashIn = cd.pathao.received + prepaid + cd.outlet.revenue
+  const cashOutBeforeFixed = cd.suppliers.paid + metaTotal + packCash
+  const cash = {
+    pathao: cd.pathao, outlet: cd.outlet, suppliers: cd.suppliers, purchases: cd.purchases,
+    prepaid: r2(prepaid), meta: r2(metaTotal), packaging: r2(packCash),
+    moneyIn: r2(cashIn), netBeforeFixed: r2(cashIn - cashOutBeforeFixed), net: r2(cashIn - cashOutBeforeFixed - fixed),
+    // profit -> cash, line by line (fixed costs are the same on both sides)
+    bridge: {} as Record<string, number>,
+  }
+  {
+    const b = {
+      stockNotSold: -(cd.suppliers.paid - cogsOnline - cd.outlet.cost),
+      outletProfit: cd.outlet.revenue - cd.outlet.cost,
+      metaHeld: -outcomes.open.meta,
+      packOnTheWay: -(packCash - packProfit),
+    }
+    // sales money paid to us in these days (Pathao payouts incl. earlier orders, prepayments) against what these
+    // days' finished orders earned after Pathao's fee; = cd.pathao.received + prepaid − (revProfit − courierProfit)
+    // up to paisa rounding, and taken as the remainder so the lines add up exactly
+    const profitBeforeFixed = finishedProfit - metaUnlinked
+    const salesTiming = (cashIn - cashOutBeforeFixed) - profitBeforeFixed - b.stockNotSold - b.outletProfit - b.metaHeld - b.packOnTheWay
+    cash.bridge = Object.fromEntries(Object.entries({ ...b, salesTiming }).map(([k, x]) => [k, r2(x)]))
+    void revProfit; void courierProfit
+  }
   const costMissing = rows.filter((r) => r.costMissing && ((r.outcome === "delivered" && !r.isExchange) || r.status === "damaged")).length
   return {
     from, to, fromDay, toDay, builtAt: Date.now(), sync: ref.sync,
@@ -410,7 +474,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
       chatOrders: rows.filter((r) => chatSource(r.source)).length,
       unlinkedCampaigns: [...unlinked.entries()].map(([id, u]) => ({ id, name: u.name, spend: r2(u.spend) })).sort((a, b) => b.spend - a.spend).slice(0, 15),
     },
-    outcomes, packaging, pending,
+    outcomes, packaging, pending, cash,
     fixed: { month: fixedMonth, period: Math.round(fixed) },
     totals: {
       orders: rows.length, finishedProfit: r2(finishedProfit),
