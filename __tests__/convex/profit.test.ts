@@ -104,6 +104,51 @@ describe("profit page", () => {
     expect(r.products[0].delivered).toBe(1)
     expect(r.totals.costMissing).toBe(0)
   })
+
+  it("holds a pre-order cancelled before its pairs arrive: not a loss yet, its Meta waits with the pre-orders", async () => {
+    const { t, as, order } = await setup()
+    await t.mutation(internal.profit.saveSpend, {
+      days: ["2026-11-10"], info: {},
+      rows: [{ day: "2026-11-10", accountId: "1", campaignId: "111", campaignName: "Veyron sale", spend: 900 }],
+    })
+    await order("Website", "111", "pre_order")
+    await order("Website", "111", "cancelled")
+    await order("Website", "111", "pending")
+    const from = Date.parse("2026-11-01T00:00:00+06:00"), to = Date.parse("2026-11-30T23:59:59+06:00")
+    const r = await as.action(api.profit.report, { from, to })
+    // the cancel is held, not counted as a loss
+    expect(r.outcomes.cancelled.orders).toBe(0)
+    expect(r.totals.finishedProfit).toBe(0)
+    expect(r.pending.orders).toBe(3)
+    expect(r.pending.pairs).toBe(2) // the cancelled order has no pairs
+    expect(r.pending.preorderCancelled.orders).toBe(1)
+    expect(r.pending.preorderCancelled.meta).toBeCloseTo(300, 5)
+    expect(r.pending.stages.preorder.orders).toBe(2)
+    expect(r.pending.metaHeld).toBeCloseTo(900, 5)
+    expect(r.products[0].cancelled).toBe(0)
+    expect(r.products[0].open).toBe(2)
+
+    // once the pairs have arrived (no order waiting in Pre-Order any more), the same cancel is a loss
+    const t2 = await t.run((ctx) => ctx.db.query("orders").collect())
+    for (const o of t2) if (o.status === "pre_order") await t.run((ctx) => ctx.db.patch(o._id, { status: "approved" }))
+    await t.mutation(internal.dashboard.writeCache, { key: `profit:${from}:${to}`, value: null })
+    const r2 = await as.action(api.profit.report, { from, to })
+    expect(r2.outcomes.cancelled.orders).toBe(1)
+    expect(r2.outcomes.cancelled.profit).toBeCloseTo(-300, 5)
+    expect(r2.pending.preorderCancelled.orders).toBe(0)
+  })
+
+  it("treats a product marked pre-order as not arrived, even with no order in the Pre-Order tab", async () => {
+    const { t, as, order } = await setup()
+    const p = (await t.run((ctx) => ctx.db.query("products").collect()))[0]
+    await t.run((ctx) => ctx.db.patch(p._id, { preOrder: true }))
+    await order("Website", undefined, "cancelled")
+    const from = Date.parse("2026-11-01T00:00:00+06:00"), to = Date.parse("2026-11-30T23:59:59+06:00")
+    const r = await as.action(api.profit.report, { from, to })
+    expect(r.outcomes.cancelled.orders).toBe(0)
+    expect(r.pending.preorderCancelled.orders).toBe(1)
+    expect(r.pending.stages.preorder.orders).toBe(1)
+  })
 })
 
 describe("Meta spend in taka", () => {

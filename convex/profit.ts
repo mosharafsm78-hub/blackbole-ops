@@ -18,7 +18,7 @@ import { action, internalAction, internalQuery, query } from "./_generated/serve
 import { internalMutation } from "./functions"
 import { internal } from "./_generated/api"
 import { getSetting, currentStaff } from "./lib"
-import { hasPerm } from "./rules"
+import { hasPerm, isPreOrderSku } from "./rules"
 import { cached } from "./dashboard"
 import { DEFAULT_COSTS, fixedTotal, type MonthlyCosts } from "./targetPlan"
 import { takaRate, type MetaAccount } from "./metaMoney"
@@ -133,7 +133,7 @@ export const ordersPage = internalQuery({
         id: o._id as string, invoice: o.externalName || o.invoiceCode || `BB-${o.invoiceNo}`, createdAt: o.createdAt, status: o.status, source: o.source,
         campaignId: o.campaignId ?? null, customer: o.customerName, total: o.total, isExchange: !!o.isExchange,
         consignmentId: o.consignmentId ?? null, courierCost: o.courierCost ?? null, courierFee: o.courierFee ?? null,
-        courierCollected: o.courierCollected ?? null, courierPaid: !!o.courierPaid,
+        courierCollected: o.courierCollected ?? null, courierPaid: !!o.courierPaid, preOrder: !!o.preOrder,
         items: o.items.map((i) => ({ variantId: (i.variantId as string | undefined) ?? null, sku: i.sku, name: i.name.trim(), attrs: i.attrs ?? "", qty: i.qty, value: i.price * i.qty - i.discount })),
       })),
     }
@@ -149,10 +149,14 @@ export const refData = internalQuery({
       for (const r of await ctx.db.query("metaSpend").withIndex("by_day", (q) => q.eq("day", d)).collect()) spend.push({ day: r.day, campaignId: r.campaignId, campaignName: r.campaignName, spend: r.spend })
     }
     // a list, not an object: Convex objects are capped at 1024 fields and there are thousands of sizes
-    const costList = (await ctx.db.query("variants").collect()).map((x) => [x._id as string, x.sku, x.purchasePrice] as [string, string, number])
+    const variants = await ctx.db.query("variants").collect()
+    const costList = variants.map((x) => [x._id as string, x.sku, x.purchasePrice] as [string, string, number])
+    // sizes of products still on pre-order (pairs not arrived yet)
+    const preProducts = new Set((await ctx.db.query("products").collect()).filter((p) => p.preOrder).map((p) => p._id as string))
+    const preList = variants.filter((x) => preProducts.has(x.productId as string) || isPreOrderSku(x.sku)).map((x) => x._id as string)
     const costs = { salary: 0, rent: 0, other: 0, ...DEFAULT_COSTS, ...((await getSetting<MonthlyCosts>(ctx, "monthlyCosts")) ?? {}) }
     const sync = await getSetting<any>(ctx, "metaSpendSync")
-    return { spend, costList, costs, sync }
+    return { spend, costList, preList, costs, sync }
   },
 })
 
@@ -189,6 +193,14 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   ref.cost = {} as Record<string, number>; ref.costBySku = {} as Record<string, number>
   for (const [id, sku, price] of ref.costList as [string, string, number][]) { ref.cost[id] = price; ref.costBySku[sku] = price }
   const packaging = Number(ref.costs.packaging ?? 0)
+  // Pre-orders whose pairs haven't arrived: a product marked pre-order (or a PO- size), or one with orders still
+  // waiting in the Pre-Order tab. Such an order that gets cancelled is not a loss yet: its Meta is held with the
+  // other pre-orders and counts once the pairs arrive (product no longer on pre-order, no order waiting for it).
+  const preVar = new Set<string>(ref.preList ?? [])
+  const waitingDrop = new Set<string>()
+  for (const o of orders) if (o.status === "pre_order" || o.status === "pre_order_bd") for (const i of o.items) waitingDrop.add(i.name)
+  const preFlag = (o: any) => o.items.some((i: any) => (i.variantId && preVar.has(i.variantId)) || isPreOrderSku(i.sku))
+  const notArrived = (o: any) => preFlag(o) || o.items.some((i: any) => waitingDrop.has(i.name))
 
   // 1. Meta spend per campaign-day, and which orders it belongs to
   const spendKey = new Map<string, { spend: number; name: string; campaignId: string; day: string }>()
@@ -238,7 +250,10 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   const rows: any[] = []
   let metaOnOrders = 0
   for (const o of orders) {
-    const outcome = outcomeOf(o.status)
+    const preWaiting = notArrived(o)
+    // a pre-order cancelled before its pairs came: held, not a loss yet (see above)
+    const heldCancel = o.status === "cancelled" && preWaiting
+    const outcome: Outcome = heldCancel ? "open" : outcomeOf(o.status)
     const k = linkOf(o)
     const camp = k ? spendKey.get(k) : undefined
     const campMeta = camp ? camp.spend / (ordersPerKey.get(k!) ?? 1) : 0
@@ -262,7 +277,8 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     const profit = outcome === "open" ? null : revenue - cogs - courier - pack - meta
     rows.push({
       id: o.id, invoice: o.invoice, createdAt: o.createdAt, status: o.status, outcome, source: o.source, customer: o.customer,
-      stage: outcome === "open" ? stageOf(o.status, o.consignmentId) : null,
+      stage: outcome !== "open" ? null : !o.consignmentId && o.status !== "in_transit" && (heldCancel || preFlag(o)) ? "preorder" : stageOf(o.status, o.consignmentId),
+      heldCancel,
       campaign: camp ? camp.name : null, campaignTag: o.campaignId, value: o.total,
       metaBasis: camp ? (shared ? "campaign+day" : "campaign") : shared ? "day" : "none",
       items: o.items.map((i: any) => `${i.name}${i.attrs ? ` - ${i.attrs}` : ""}${i.qty > 1 ? ` ×${i.qty}` : ""}`),
@@ -299,7 +315,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   const emptyProd = (name: string) => ({ name, delivered: 0, returned: 0, cancelled: 0, open: 0, revenue: 0, productCost: 0, courier: 0, packaging: 0, meta: 0, profit: 0, deliveredProfit: 0, deliveredMeta: 0, deliveredRevenue: 0, returnLoss: 0, cancelLoss: 0 })
   for (const r of rows) {
     if (r.outcome === "open") { // pairs still in progress: counted, but no money until they finish
-      for (const i of r._items) { const p = prod.get(i.name) ?? emptyProd(i.name); p.open += i.qty; prod.set(i.name, p) }
+      for (const i of r._items) { const p = prod.get(i.name) ?? emptyProd(i.name); if (!r.heldCancel) p.open += i.qty; prod.set(i.name, p) }
       continue
     }
     const totalVal = r._items.reduce((t: number, i: any) => t + i.value, 0) || 1
@@ -345,10 +361,17 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   const open = rows.filter((r) => r.outcome === "open")
   const stages: Record<string, any> = {}
   let expected = 0
+  const held = { orders: 0, meta: 0 }
   for (const r of open) {
     const st = (stages[r.stage] ??= { orders: 0, pairs: 0, value: 0, productCost: 0, meta: 0 })
+    st.orders++; st.meta += r.meta
+    if (r.heldCancel) { // cancelled: no pairs, no sale; its Meta is a cost once the pairs arrive
+      held.orders++; held.meta += r.meta
+      expected -= r.meta
+      continue
+    }
     const pairs = r._items.reduce((t: number, i: any) => t + i.qty, 0)
-    st.orders++; st.pairs += pairs; st.value += r.value; st.productCost += r.productCost; st.meta += r.meta
+    st.pairs += pairs; st.value += r.value; st.productCost += r.productCost
     if (enough && pShipDel != null) {
       const go = r.stage === "shipped" ? 1 : 1 - (pCancel ?? 0)
       const cD = r.courier > 0 ? r.courier : courierDel
@@ -360,9 +383,11 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   for (const k of Object.keys(stages)) for (const f of ["value", "productCost", "meta"]) stages[k][f] = r2(stages[k][f])
   const pending = {
     orders: open.length,
-    pairs: open.reduce((t, r) => t + r._items.reduce((x: number, i: any) => x + i.qty, 0), 0),
-    value: open.reduce((t, r) => t + r.value, 0),
-    productCost: open.reduce((t, r) => t + r.productCost, 0),
+    pairs: open.filter((r) => !r.heldCancel).reduce((t, r) => t + r._items.reduce((x: number, i: any) => x + i.qty, 0), 0),
+    value: open.filter((r) => !r.heldCancel).reduce((t, r) => t + r.value, 0),
+    productCost: open.filter((r) => !r.heldCancel).reduce((t, r) => t + r.productCost, 0),
+    /** pre-orders cancelled before their pairs arrived (inside the counts above, with no pairs or value) */
+    preorderCancelled: { orders: held.orders, meta: r2(held.meta) },
     metaHeld: r2(outcomes.open.meta),
     stages,
     expectedProfit: enough && pShipDel != null ? Math.round(expected) : null,

@@ -250,6 +250,9 @@ function InProgress({ p }: { p: any }) {
           </tbody>
         </table>
       </div>
+      {p.preorderCancelled?.orders > 0 && (
+        <p className="mt-3 text-xs text-muted-foreground">Pre-orders include {p.preorderCancelled.orders} cancelled before the pairs arrived: no pairs or sale, and their <Money n={p.preorderCancelled.meta} /> Meta counts as a loss only once the pairs arrive.</p>
+      )}
       <p className="mt-3 text-xs text-muted-foreground">
         {p.expectedProfit == null
           ? "Too few finished orders in these days to say what these are likely to leave."
