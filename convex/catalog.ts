@@ -20,6 +20,11 @@ const variantInput = v.object({
   active: v.boolean(),
 })
 
+// One collator each, made once: calling localeCompare with options builds a new collator on every call, which made
+// sorting ~5,300 sizes take seconds on the server. Same order as before.
+const byText = new Intl.Collator()
+const byNumberText = new Intl.Collator(undefined, { numeric: true })
+
 type StockSum = { available: number; processing: number; inTransit: number; returning: number; damaged: number; fake: number }
 const emptySum = (): StockSum => ({ available: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0, fake: 0 })
 
@@ -61,7 +66,7 @@ export const listProducts = query({
     }
     return products
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map((p) => ({ ...p, variants: (byProduct.get(p._id) ?? []).sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })) }))
+      .map((p) => ({ ...p, variants: (byProduct.get(p._id) ?? []).sort((a, b) => byNumberText.compare(a.title, b.title)) }))
   },
 })
 
@@ -112,7 +117,7 @@ export const productVariants = query({
       const st = (await stockByVariant(ctx, undefined, rows)).get(vr._id) ?? emptySum()
       out.push({ _id: vr._id, sku: vr.sku, title: vr.title, attrs: vr.attrs, weightKg: vr.weightKg, price: vr.price, purchasePrice: vr.purchasePrice, active: vr.active, stock: st })
     }
-    return out.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }))
+    return out.sort((a, b) => byNumberText.compare(a.title, b.title))
   },
 })
 
@@ -353,7 +358,7 @@ export const inventory = query({
       const p = pmap.get(vr.productId)
       costValue += Math.max(0, st.available * vr.purchasePrice)
       return {
-        wh: (whOf.get(vr._id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+        wh: (whOf.get(vr._id) ?? []).sort((a, b) => byText.compare(a.name, b.name)),
         _id: vr._id, sku: vr.sku, title: variantLabel(vr), productName: p?.name ?? "", ...st,
         stockValue: st.available * vr.price,
       }
@@ -371,7 +376,7 @@ export const inventory = query({
       }),
       { available: 0, shortage: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0, stockValue: 0, costValue },
     )
-    rows.sort((a, b) => a.productName.localeCompare(b.productName) || a.title.localeCompare(b.title, undefined, { numeric: true }))
+    rows.sort((a, b) => byText.compare(a.productName, b.productName) || byNumberText.compare(a.title, b.title))
     const t = (q ?? "").trim().toLowerCase()
     const filtered = rows
       .filter((r) => !t || r.sku.toLowerCase().includes(t) || `${r.productName} ${r.title}`.toLowerCase().includes(t))
