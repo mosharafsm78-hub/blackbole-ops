@@ -1,7 +1,8 @@
 import { convexTest } from "convex-test"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import schema from "../../convex/schema"
 import { api, internal } from "../../convex/_generated/api"
+import { takaRate } from "../../convex/metaMoney"
 
 async function setup() {
   const t = convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
@@ -64,5 +65,73 @@ describe("profit page", () => {
     expect(r2.meta.total).toBe(1500)
     expect(r2.meta.unlinked).toBeCloseTo(200, 5)
     expect(r2.meta.onOrders + r2.meta.unlinked).toBeCloseTo(1500, 5)
+  })
+
+  it("keeps orders still in progress out of profit: their pairs stay stock and their Meta is held, and every taka of Meta adds up", async () => {
+    const { t, as, order } = await setup()
+    await t.mutation(internal.profit.saveSpend, {
+      days: ["2026-11-10"], info: {},
+      rows: [{ day: "2026-11-10", accountId: "1", campaignId: "111", campaignName: "Veyron sale", spend: 1200 }],
+    })
+    await order("Website", "111", "delivered_paid", { consignmentId: "C1", courierCost: 105 })
+    await order("Website", "111", "approved")
+    await order("Website", "111", "in_transit", { consignmentId: "C9", courierFee: 110 })
+    await order("Website", "111", "pre_order")
+    const from = Date.parse("2026-11-01T00:00:00+06:00"), to = Date.parse("2026-11-30T23:59:59+06:00")
+    const r = await as.action(api.profit.report, { from, to })
+    // 1200 over 4 orders = 300 each; 3 orders still in progress hold 900
+    expect(r.pending.orders).toBe(3)
+    expect(r.pending.pairs).toBe(3)
+    expect(r.pending.productCost).toBe(2100) // 3 pairs × 700, still stock
+    expect(r.pending.metaHeld).toBeCloseTo(900, 5)
+    expect(r.pending.stages.waiting.orders).toBe(1)
+    expect(r.pending.stages.preorder.orders).toBe(1)
+    expect(r.pending.stages.shipped.orders).toBe(1)
+    // only the delivered order is in profit
+    expect(r.totals.finishedProfit).toBeCloseTo(r.outcomes.delivered.profit, 5)
+    expect(r.outcomes.delivered.meta).toBeCloseTo(300, 5)
+    expect(r.totals.netProfit).toBeCloseTo(r.totals.finishedProfit - r.fixed.period, 1)
+    // reconciles with Meta: delivered + returned + cancelled + held + no-order days = total
+    const o = r.outcomes
+    expect(o.delivered.meta + o.returned.meta + o.cancelled.meta + r.pending.metaHeld + r.meta.unlinked).toBeCloseTo(r.meta.total, 5)
+    // product table counts the pairs in progress separately
+    expect(r.products[0].open).toBe(3)
+    expect(r.products[0].delivered).toBe(1)
+    expect(r.totals.costMissing).toBe(0)
+  })
+})
+
+describe("Meta spend in taka", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("turns a dollar account's spend into taka", () => {
+    expect(takaRate({}, "BDT")).toEqual({ currency: "BDT", rate: 1, assumed: false })
+    expect(takaRate({ bdtRate: 122 }, "USD")).toEqual({ currency: "USD", rate: 122, assumed: false })
+    expect(takaRate({}, "USD")).toEqual({ currency: "USD", rate: 127, assumed: true })
+    expect(takaRate({ currency: "USD" }, null).rate).toBe(127)
+    expect(takaRate({}, "EUR").rate).toBeNull()
+  })
+
+  it("reads every ad account, converts dollars to taka, and keeps an unreadable account's earlier spend", async () => {
+    const { t } = await setup()
+    await t.run((ctx) => ctx.db.insert("settings", { key: "metaAds", value: { token: "tok", accounts: [{ id: "111", name: "BlackBole BDT" }, { id: "222", name: "Shopify Ads", currency: "USD", bdtRate: 120 }] } }))
+    const reply = (j: any) => Promise.resolve({ json: () => Promise.resolve(j) })
+    let failUsd = false
+    vi.stubGlobal("fetch", (url: string) => {
+      const acc = url.includes("act_222") ? "222" : "111"
+      if (acc === "222" && failUsd) return reply({ error: { message: "no access" } })
+      if (!url.includes("/insights")) return reply({ currency: acc === "222" ? "USD" : "BDT", timezone_name: "Asia/Dhaka" })
+      return reply({ data: acc === "222" ? [{ date_start: "2026-12-01", campaign_id: "9", campaign_name: "Vagabond", spend: "10.50" }] : [{ date_start: "2026-12-01", campaign_id: "8", campaign_name: "Old", spend: "500" }] })
+    })
+    const r: any = await t.action(internal.profit.syncSpend, { from: "2026-12-01", to: "2026-12-01" })
+    expect(r.accounts.find((a: any) => a.id === "222")).toMatchObject({ currency: "USD", rate: 120, total: 10.5, taka: 1260 })
+    let rows = await t.run((ctx) => ctx.db.query("metaSpend").collect())
+    expect(rows.map((x) => x.spend).sort((a, b) => a - b)).toEqual([500, 1260])
+
+    failUsd = true // the dollar account can't be read now: the BDT one still updates, the dollar spend already in Ops stays
+    const r2: any = await t.action(internal.profit.syncSpend, { from: "2026-12-01", to: "2026-12-01" })
+    expect(r2.accounts.find((a: any) => a.id === "222").error).toContain("no access")
+    rows = await t.run((ctx) => ctx.db.query("metaSpend").collect())
+    expect(rows.map((x) => x.spend).sort((a, b) => a - b)).toEqual([500, 1260])
   })
 })

@@ -1,4 +1,5 @@
 import { v, ConvexError } from "convex/values"
+import { takaRate, accountCurrency, type MetaAccount } from "./metaMoney"
 import { action, internalQuery, internalAction } from "./_generated/server"
 import { internalMutation } from "./functions"
 import { internal } from "./_generated/api"
@@ -43,12 +44,15 @@ export const analytics = action({
   handler: async (ctx, a): Promise<any> => {
     const conf = await ctx.runQuery(internal.ads.cfg, {})
     if (!conf?.token || !conf.accounts?.length) return { configured: false }
-    const accounts = (conf.accounts as { id: string; name: string }[]).filter((x) => !a.accountId || x.id === a.accountId)
+    const accounts = (conf.accounts as MetaAccount[]).filter((x) => !a.accountId || x.id === a.accountId)
     const since = new Date(a.from + 6 * 3600000).toISOString().slice(0, 10)
     const until = new Date(a.to + 6 * 3600000).toISOString().slice(0, 10)
     const spend: Record<string, { spend: number; impressions: number; clicks: number; purchases: number }> = {}
     const campaigns: any[] = []
     for (const acc of accounts) {
+      // spend in taka: a dollar account is turned into taka at the rate in Settings → Meta Ads
+      const { currency, rate } = takaRate(acc, await accountCurrency(conf.token, acc.id))
+      if (!rate) throw new ConvexError(`Meta: ${acc.name} spends in ${currency}; set how many taka 1 ${currency} costs in Settings → Meta Ads`)
       const url = `https://graph.facebook.com/v21.0/act_${acc.id}/insights?level=account&time_increment=1&fields=spend,impressions,clicks,actions&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}&access_token=${encodeURIComponent(conf.token)}`
       const res = await fetch(url)
       const json: any = await res.json()
@@ -56,12 +60,12 @@ export const analytics = action({
       for (const r of json.data ?? []) {
         const d = r.date_start
         const s = (spend[d] ??= { spend: 0, impressions: 0, clicks: 0, purchases: 0 })
-        s.spend += Number(r.spend ?? 0); s.impressions += Number(r.impressions ?? 0); s.clicks += Number(r.clicks ?? 0)
+        s.spend += Number(r.spend ?? 0) * rate; s.impressions += Number(r.impressions ?? 0); s.clicks += Number(r.clicks ?? 0)
         s.purchases += Number((r.actions ?? []).find((x: any) => x.action_type === "purchase" || x.action_type === "offsite_conversion.fb_pixel_purchase")?.value ?? 0)
       }
       const cu = `https://graph.facebook.com/v21.0/act_${acc.id}/insights?level=campaign&fields=campaign_id,campaign_name,spend,impressions,clicks,actions&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}&limit=100&access_token=${encodeURIComponent(conf.token)}`
       const cj: any = await (await fetch(cu)).json()
-      for (const r of cj.data ?? []) campaigns.push({ account: acc.name, id: r.campaign_id, name: r.campaign_name, spend: Number(r.spend ?? 0), clicks: Number(r.clicks ?? 0), impressions: Number(r.impressions ?? 0) })
+      for (const r of cj.data ?? []) campaigns.push({ account: acc.name, id: r.campaign_id, name: r.campaign_name, spend: Number(r.spend ?? 0) * rate, clicks: Number(r.clicks ?? 0), impressions: Number(r.impressions ?? 0) })
     }
     const revenue = await ctx.runQuery(internal.ads.revenueByDay, { from: a.from, to: a.to, locationId: a.locationId })
     const days = [...new Set([...Object.keys(spend), ...Object.keys(revenue)])].sort()
@@ -93,12 +97,14 @@ export const weeklyRoasCheck = internalAction({
     const since = new Date(from + 6 * 3600000).toISOString().slice(0, 10)
     const until = new Date(to + 6 * 3600000).toISOString().slice(0, 10)
     let totalSpend = 0
-    for (const acc of conf.accounts as { id: string; name: string }[]) {
+    for (const acc of conf.accounts as MetaAccount[]) {
+      const { rate } = takaRate(acc, await accountCurrency(conf.token, acc.id))
+      if (!rate) return // an account in a currency with no taka rate set: skip rather than mis-score the week
       const url = `https://graph.facebook.com/v21.0/act_${acc.id}/insights?level=account&time_increment=1&fields=spend&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}&access_token=${encodeURIComponent(conf.token)}`
       const res = await fetch(url)
       const json: any = await res.json()
       if (json.error) return // a transient Meta API error shouldn't block or mis-score this week — just skip; next week's cron tries again
-      for (const r of json.data ?? []) totalSpend += Number(r.spend ?? 0)
+      for (const r of json.data ?? []) totalSpend += Number(r.spend ?? 0) * rate
     }
     if (totalSpend <= 0) return // nothing spent — "hit the target" is meaningless with no spend behind it
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { Link, createFileRoute } from "@tanstack/react-router"
-import { useAction } from "convex/react"
+import { useAction, useQuery } from "convex/react"
 import { Check, Download, RefreshCw, Search } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/convex/_generated/api"
@@ -36,7 +36,7 @@ function Money({ n, sign = false, className }: { n: number | null | undefined; s
   return <span className={cn("tabular-nums", sign && (r > 0 ? "text-tone-green" : r < 0 ? "text-tone-red" : ""), className)}>{sign && r > 0 ? "+" : r < 0 ? "−" : ""}{taka(Math.abs(r))}</span>
 }
 
-function presets() {
+function presets(firstDay?: string | null) {
   const today = bdDate(Date.now())
   const now = new Date(Date.now() + 6 * 3600000)
   const monthStart = `${today.slice(0, 7)}-01`
@@ -48,11 +48,13 @@ function presets() {
     { label: "Last 7 days", from: bdDate(Date.now() - 6 * DAY), to: today },
     { label: "Yesterday", from: bdDate(Date.now() - DAY), to: bdDate(Date.now() - DAY) },
     { label: "Today", from: today, to: today },
+    ...(firstDay ? [{ label: "Till now", from: firstDay, to: today }] : []),
   ]
 }
 
 function ProfitPage() {
-  const P = presets()
+  const firstDay = useQuery(api.profit.firstDay)
+  const P = presets(firstDay)
   const [fromD, setFromD] = useState(P[0].from)
   const [toD, setToD] = useState(P[0].to)
   const from = dayStart(fromD), to = dayStart(toD) + DAY - 1
@@ -95,6 +97,10 @@ function Report({ d }: { d: any }) {
   const beforeFixed = d.totals.finishedProfit - d.meta.unlinked
   const metaOk = Math.abs(d.meta.onOrders + d.meta.unlinked - d.meta.total) < 1
   const syncAcc = d.sync?.accounts?.[0]
+  const accs: any[] = d.sync?.accounts ?? []
+  const accBad = accs.filter((a) => a.error)
+  const accNames = accs.filter((a) => !a.error).map((a) => a.name).join(" + ")
+  const pend = d.pending
 
   return (
     <>
@@ -102,10 +108,10 @@ function Report({ d }: { d: any }) {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Hero label={d.manager ? "Net profit" : "Profit before fixed costs"} tone={(d.manager ? d.totals.netProfit : beforeFixed) >= 0 ? "green" : "red"}
           value={<Money n={d.manager ? d.totals.netProfit : beforeFixed} sign />}
-          hint={d.manager ? "after every order cost, Meta and fixed costs" : "after product, Pathao, packaging and Meta"} />
+          hint={<>{d.manager ? "finished orders, after every cost, Meta and fixed costs" : "finished orders, after product, Pathao, packaging and Meta"}{d.totals.costMissing > 0 && <span className="block text-tone-amber">{d.totals.costMissing} delivered orders have no purchase price in Ops, so their cost counts as ৳0</span>}</>} />
         <Hero label="Delivered sales" value={<Money n={o.delivered.revenue} />} hint={`${deliveredCount} orders delivered · ${d.totals.orders} orders in total`} />
         <Hero label="Meta spend" value={<Money n={d.meta.total} />}
-          hint={<span className="inline-flex items-center gap-1">{metaOk && <Check className="size-3 text-tone-green" />}Same as Meta Ads Manager{syncAcc ? ` · ${syncAcc.name}` : ""}</span>} />
+          hint={<span className="inline-flex flex-wrap items-center gap-1">{metaOk && !accBad.length && <Check className="size-3 text-tone-green" />}Same as Meta Ads Manager{accNames ? ` · ${accNames}` : ""}{accBad.length > 0 && <span className="text-tone-red">· {accBad.map((a) => a.name).join(", ")} couldn&apos;t be read</span>}</span>} />
         <Hero label="Meta per delivered order" value={<Money n={deliveredCount ? d.meta.total / deliveredCount : 0} />}
           hint={`profit per delivered order: ${taka(Math.round(deliveredCount ? beforeFixed / deliveredCount : 0))}`} />
       </div>
@@ -114,7 +120,7 @@ function Report({ d }: { d: any }) {
         {/* ---------- where the money went ---------- */}
         <section className="rounded-xl border bg-card p-5 lg:col-span-3">
           <h2 className="text-sm font-semibold">Where the money went</h2>
-          <p className="mb-3 text-xs text-muted-foreground">Orders placed {d.fromDay} to {d.toDay}. Open orders are left out until they are delivered or returned.</p>
+          <p className="mb-3 text-xs text-muted-foreground">Orders placed {d.fromDay} to {d.toDay}. An order counts once it is delivered, returned or cancelled; orders still in progress are shown below and counted when they finish.</p>
           <div className="divide-y text-sm">
             <Line label="Delivered sales" sub={`${deliveredCount} orders, money customers paid incl. delivery charge`} n={o.delivered.revenue} />
             <Line label="Product cost" sub="purchase price of the pairs delivered" n={-o.delivered.productCost} />
@@ -133,6 +139,11 @@ function Report({ d }: { d: any }) {
               </>
             )}
           </div>
+          {pend && pend.orders > 0 && (
+            <p className="mt-2 rounded-lg bg-tone-blue-bg/50 p-2.5 text-[11px] text-muted-foreground">
+              Not in this profit yet: {pend.orders} orders still in progress. Their {pend.pairs} pairs are stock ({taka(Math.round(pend.productCost))} at cost) and the {taka(Math.round(pend.metaHeld))} Meta already spent on them is held until they are delivered, returned or cancelled.
+            </p>
+          )}
         </section>
 
         {/* ---------- Meta check ---------- */}
@@ -160,7 +171,12 @@ function Report({ d }: { d: any }) {
           </div>
           <div className="mt-3 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
             <p>Every order comes from Meta. A website order with the ad campaign in its link gets that campaign's spend for the day, shared equally between that campaign's orders. The rest of the day's spend is shared equally by that day's other orders: website orders without a campaign ({d.meta.websiteNoCampaign}) and Messenger, WhatsApp, Facebook and phone orders ({d.meta.chatOrders}).</p>
-            <p className="mt-1.5">Meta data updated {d.sync?.at ? dateTime(d.sync.at) : "—"}{syncAcc?.timezone ? ` · account time ${syncAcc.timezone}` : ""}.</p>
+            <p className="mt-1.5">Meta data updated {d.sync?.at ? dateTime(d.sync.at) : "—"}{accs.length <= 1 && syncAcc?.timezone ? ` · account time ${syncAcc.timezone}` : ""}.</p>
+            {accs.length > 1 && accs.map((a) => (
+              <p key={a.id} className={cn("mt-1", a.error && "text-tone-red")}>
+                {a.name}: {a.error ? `couldn't be read (${a.error}). Its spend from earlier reads is kept.` : a.currency && a.currency !== "BDT" ? `${a.currency} ${a.total?.toLocaleString("en-US")} at ৳${a.rate} per ${a.currency === "USD" ? "$1" : a.currency}${a.rateAssumed ? " (Ops' usual rate; set the real one in Settings → Meta Ads)" : ""} = ${taka(Math.round(a.taka ?? 0))}` : `${taka(Math.round(a.taka ?? a.total ?? 0))}`}{a.timezone ? ` · account time ${a.timezone}` : ""}
+              </p>
+            ))}
           </div>
           {d.meta.unlinkedCampaigns.length > 0 && (
             <details className="mt-3 text-xs">
@@ -188,15 +204,57 @@ function Report({ d }: { d: any }) {
                 <Row k="Meta per order" v={<Money n={x.orders ? x.meta / x.orders : 0} />} />
                 <Row k="Pathao" v={<Money n={x.courier} />} />
                 <Row k={k === "open" ? "Profit" : k === "delivered" ? "Profit" : "Loss"} v={k === "open" ? <span className="text-muted-foreground">when finished</span> : <Money n={x.profit} sign className="font-semibold" />} />
+                {k === "open" && pend?.expectedProfit != null && <Row k="Likely, if they go like the rest" v={<Money n={pend.expectedProfit} sign />} />}
               </dl>
             </div>
           )
         })}
       </div>
 
+      {pend && pend.orders > 0 && <InProgress p={pend} />}
       <Products rows={d.products} />
-      <Orders rows={d.orders} />
+      <Orders rows={d.orders} total={d.ordersTotal} />
     </>
+  )
+}
+
+/** Orders not finished yet: nothing here is profit. What is tied up in them, by where they are. */
+function InProgress({ p }: { p: any }) {
+  const STAGE: [string, string, string][] = [["waiting", "Not shipped yet", "pending, approved, on hold"], ["preorder", "Pre-orders", "waiting for the pairs to arrive"], ["shipped", "With Pathao", "on the way to the customer"]]
+  const pct = (n: number | null) => (n == null ? "—" : `${Math.round(n * 100)}%`)
+  return (
+    <section className="rounded-xl border bg-card p-5">
+      <h2 className="text-sm font-semibold">Still in progress: not profit yet</h2>
+      <p className="mb-3 text-xs text-muted-foreground">Pairs in these orders are still stock. Meta already spent on them is held here and moves into profit or loss when each order is delivered, returned or cancelled.</p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-muted-foreground">
+            <tr className="border-b text-right"><th className="py-2 text-left font-medium">Where</th><th className="px-3 py-2 font-medium">Orders</th><th className="px-3 py-2 font-medium">Pairs</th><th className="px-3 py-2 font-medium">Order value</th><th className="px-3 py-2 font-medium">Pairs at cost</th><th className="py-2 font-medium">Meta held</th></tr>
+          </thead>
+          <tbody>
+            {STAGE.filter(([k]) => p.stages[k]).map(([k, label, sub]) => {
+              const x = p.stages[k]
+              return (
+                <tr key={k} className="border-b text-right">
+                  <td className="py-2 text-left"><div>{label}</div><div className="text-[11px] text-muted-foreground">{sub}</div></td>
+                  <td className="px-3 py-2 tabular-nums">{x.orders}</td><td className="px-3 py-2 tabular-nums">{x.pairs}</td>
+                  <td className="px-3 py-2"><Money n={x.value} /></td><td className="px-3 py-2"><Money n={x.productCost} /></td><td className="py-2"><Money n={x.meta} /></td>
+                </tr>
+              )
+            })}
+            <tr className="text-right font-semibold">
+              <td className="py-2 text-left">Total</td><td className="px-3 py-2 tabular-nums">{p.orders}</td><td className="px-3 py-2 tabular-nums">{p.pairs}</td>
+              <td className="px-3 py-2"><Money n={p.value} /></td><td className="px-3 py-2"><Money n={p.productCost} /></td><td className="py-2"><Money n={p.metaHeld} /></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-3 text-xs text-muted-foreground">
+        {p.expectedProfit == null
+          ? "Too few finished orders in these days to say what these are likely to leave."
+          : <>If they finish the way this period&apos;s finished orders did ({pct(p.basis.deliveredShare)} of parcels delivered, {pct(p.basis.cancelledShare)} of orders cancelled), they are likely to leave <Money n={p.expectedProfit} sign className="font-semibold" /> after product, Pathao, packaging and the Meta held. This is an estimate, not profit.</>}
+      </p>
+    </section>
   )
 }
 
@@ -228,7 +286,7 @@ function Products({ rows }: { rows: any[] }) {
   return (
     <section className="rounded-xl border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
-        <div><h2 className="text-sm font-semibold">By product</h2><p className="text-xs text-muted-foreground">An order's costs are shared between its pairs by price.</p></div>
+        <div><h2 className="text-sm font-semibold">By product</h2><p className="text-xs text-muted-foreground">An order's costs are shared between its pairs by price. Pairs in progress aren&apos;t in the money yet.</p></div>
         <div className="flex rounded-md border p-0.5 text-xs">
           {([["profit", "Most profit"], ["loss", "Most loss"], ["sold", "Most sold"]] as const).map(([k, l]) => (
             <button key={k} type="button" onClick={() => setSort(k)} className={cn("rounded px-2 py-0.5", sort === k ? "bg-foreground text-background" : "text-muted-foreground")}>{l}</button>
@@ -240,7 +298,7 @@ function Products({ rows }: { rows: any[] }) {
           <thead className="text-xs text-muted-foreground">
             <tr className="border-b text-right">
               <th className="px-5 py-2 text-left font-medium">Product</th>
-              <th className="px-3 py-2 font-medium">Delivered</th><th className="px-3 py-2 font-medium">Returned</th><th className="px-3 py-2 font-medium">Cancelled</th>
+              <th className="px-3 py-2 font-medium">Delivered</th><th className="px-3 py-2 font-medium">Returned</th><th className="px-3 py-2 font-medium">Cancelled</th><th className="px-3 py-2 font-medium" title="pairs in orders still in progress: not in profit yet">In progress</th>
               <th className="px-3 py-2 font-medium">Sales</th><th className="px-3 py-2 font-medium">Product cost</th><th className="px-3 py-2 font-medium">Pathao + box</th>
               <th className="px-3 py-2 font-medium">Meta</th><th className="px-3 py-2 font-medium">Profit</th><th className="px-5 py-2 font-medium">Per delivered pair</th>
             </tr>
@@ -252,6 +310,7 @@ function Products({ rows }: { rows: any[] }) {
                 <td className="px-3 py-2 tabular-nums text-tone-green">{p.delivered || "—"}</td>
                 <td className="px-3 py-2 tabular-nums text-tone-red">{p.returned || "—"}</td>
                 <td className="px-3 py-2 tabular-nums text-muted-foreground">{p.cancelled || "—"}</td>
+                <td className="px-3 py-2 tabular-nums text-tone-blue">{p.open || "—"}</td>
                 <td className="px-3 py-2"><Money n={p.revenue} /></td>
                 <td className="px-3 py-2"><Money n={p.productCost} /></td>
                 <td className="px-3 py-2"><Money n={p.courier + p.packaging} /></td>
@@ -269,7 +328,7 @@ function Products({ rows }: { rows: any[] }) {
 }
 
 // ---------- orders ----------
-function Orders({ rows }: { rows: any[] }) {
+function Orders({ rows, total }: { rows: any[]; total?: number }) {
   const [tab, setTab] = useState<"all" | Outcome>("all")
   const [from, setFrom] = useState<"all" | "ads" | "chat">("all")
   const [q, setQ] = useState("")
@@ -288,7 +347,7 @@ function Orders({ rows }: { rows: any[] }) {
   return (
     <section className="rounded-xl border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
-        <div><h2 className="text-sm font-semibold">Order by order</h2><p className="text-xs text-muted-foreground">Pathao's own fee, the purchase price of each size, and the Meta spend of the campaign that brought the order.</p></div>
+        <div><h2 className="text-sm font-semibold">Order by order</h2><p className="text-xs text-muted-foreground">Pathao's own fee, the purchase price of each size, and the Meta spend of the campaign that brought the order.</p>{total != null && total > rows.length && <p className="text-xs text-tone-amber">Showing the newest {rows.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} orders (totals above use all of them). Pick shorter dates to list or download every order.</p>}</div>
         <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
           <input value={q} onChange={(e) => { setQ(e.target.value); setPage(0) }} placeholder="Order, customer, product, campaign" className="w-full rounded-md border bg-background py-1.5 pl-8 pr-2 text-sm" />

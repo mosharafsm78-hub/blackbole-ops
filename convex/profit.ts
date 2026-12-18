@@ -4,7 +4,12 @@
 //    the campaign in its link, on the day it was ordered, split equally between that campaign's orders that day.
 //    Every order comes from Meta (Emon), so the rest of that day's spend — campaigns whose orders can't be traced —
 //    is shared equally by the day's other orders (website orders with no campaign, Messenger, WhatsApp, phone).
-//    Only a day with no orders at all keeps its spend as "no order". The total always equals Meta Ads Manager.
+//    Only a day with no orders at all keeps its spend as "no order". The total always equals Meta Ads Manager
+//    (a dollar ad account's spend is turned into taka at the rate in Settings → Meta Ads; see metaMoney.ts).
+//  • Profit is counted the way companies book it: an order earns or costs money only once it is finished —
+//    delivered (sales, product cost, courier, box, Meta), returned (courier, box, Meta; the pair goes back to stock)
+//    or cancelled (its Meta). Orders still in progress (pending, approved, pre-orders, in transit) are kept apart as
+//    "in progress": their pairs are stock, and the Meta already spent on them is held until they finish.
 //  • Courier: Pathao's own fee for the parcel from its invoice (delivery + COD + return). Before the invoice, the fee
 //    Pathao quoted when the parcel was booked (marked "not invoiced yet").
 //  • Product cost: purchase price of each size in Ops. Packaging and monthly fixed costs: Settings → costs.
@@ -16,6 +21,7 @@ import { getSetting, currentStaff } from "./lib"
 import { hasPerm } from "./rules"
 import { cached } from "./dashboard"
 import { DEFAULT_COSTS, fixedTotal, type MonthlyCosts } from "./targetPlan"
+import { takaRate, type MetaAccount } from "./metaMoney"
 
 const DAY = 86400000
 const BD = 6 * 3600000
@@ -27,21 +33,31 @@ export const chatSource = (source: string) => source !== "Website"
 
 // ---------------- Meta spend sync ----------------
 export const saveSpend = internalMutation({
-  args: { days: v.array(v.string()), rows: v.array(v.object({ day: v.string(), accountId: v.string(), campaignId: v.string(), campaignName: v.string(), spend: v.number() })), info: v.any() },
-  handler: async (ctx, { days, rows, info }) => {
+  args: {
+    days: v.array(v.string()),
+    rows: v.array(v.object({ day: v.string(), accountId: v.string(), campaignId: v.string(), campaignName: v.string(), spend: v.number() })),
+    info: v.any(),
+    /** accounts Meta couldn't be read for this time: their spend already in Ops is kept, not wiped */
+    keepAccounts: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, { days, rows, info, keepAccounts }) => {
     const now = Date.now()
-    for (const d of days) for (const r of await ctx.db.query("metaSpend").withIndex("by_day", (q) => q.eq("day", d)).collect()) await ctx.db.delete(r._id)
+    const keep = new Set(keepAccounts ?? [])
+    for (const d of days) for (const r of await ctx.db.query("metaSpend").withIndex("by_day", (q) => q.eq("day", d)).collect()) if (!keep.has(r.accountId)) await ctx.db.delete(r._id)
     for (const r of rows) await ctx.db.insert("metaSpend", { ...r, syncedAt: now })
     // the earliest day Ops has Meta spend for, so a date range before it is filled in from Meta first
     const cov = await ctx.db.query("settings").withIndex("by_key", (q) => q.eq("key", "metaSpendFrom")).unique()
     if (!cov) await ctx.db.insert("settings", { key: "metaSpendFrom", value: days[0] })
     else if (days[0] < cov.value) await ctx.db.patch(cov._id, { value: days[0] })
+    if (info === null) return // a middle part of a long read: the summary is written with the last part
     const row = await ctx.db.query("settings").withIndex("by_key", (q) => q.eq("key", "metaSpendSync")).unique()
     const value = { at: now, from: days[0], to: days[days.length - 1], rows: rows.length, ...info }
     if (row) await ctx.db.patch(row._id, { value }); else await ctx.db.insert("settings", { key: "metaSpendSync", value })
   },
 })
 
+/** Reads Meta spend per campaign per day for every ad account in Settings, turns it into taka and stores it.
+ *  An account Meta can't read is reported (and its spend already in Ops kept); the other accounts still update. */
 export const syncSpend = internalAction({
   args: { from: v.optional(v.string()), to: v.optional(v.string()) },
   handler: async (ctx, a): Promise<any> => {
@@ -53,25 +69,45 @@ export const syncSpend = internalAction({
     for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += DAY) days.push(new Date(t).toISOString().slice(0, 10))
     const rows: { day: string; accountId: string; campaignId: string; campaignName: string; spend: number }[] = []
     const accounts: any[] = []
-    for (const acc of conf.accounts as { id: string; name: string }[]) {
-      const ai: any = await (await fetch(`https://graph.facebook.com/v21.0/act_${acc.id}?fields=timezone_name,currency&access_token=${encodeURIComponent(conf.token)}`)).json()
-      if (ai.error) throw new ConvexError(`Meta: ${ai.error.message}`)
-      let url: string | null = `https://graph.facebook.com/v21.0/act_${acc.id}/insights?level=campaign&time_increment=1&fields=campaign_id,campaign_name,spend&limit=500&time_range=${encodeURIComponent(JSON.stringify({ since: from, until: to }))}&access_token=${encodeURIComponent(conf.token)}`
-      let total = 0
-      while (url) {
-        const j: any = await (await fetch(url)).json()
-        if (j.error) throw new ConvexError(`Meta: ${j.error.message}`)
-        for (const r of j.data ?? []) {
-          const spend = Number(r.spend ?? 0)
-          if (!spend) continue
-          rows.push({ day: r.date_start, accountId: acc.id, campaignId: String(r.campaign_id), campaignName: String(r.campaign_name ?? ""), spend })
-          total += spend
+    const failed: string[] = []
+    const r2 = (n: number) => Math.round(n * 100) / 100
+    for (const acc of conf.accounts as MetaAccount[]) {
+      try {
+        const ai: any = await (await fetch(`https://graph.facebook.com/v21.0/act_${acc.id}?fields=timezone_name,currency&access_token=${encodeURIComponent(conf.token)}`)).json()
+        if (ai.error) throw new Error(ai.error.message)
+        const { currency, rate, assumed } = takaRate(acc, ai.currency)
+        if (!rate) throw new Error(`spend is in ${currency}; set how many taka 1 ${currency} costs in Settings → Meta Ads`)
+        let url: string | null = `https://graph.facebook.com/v21.0/act_${acc.id}/insights?level=campaign&time_increment=1&fields=campaign_id,campaign_name,spend&limit=500&time_range=${encodeURIComponent(JSON.stringify({ since: from, until: to }))}&access_token=${encodeURIComponent(conf.token)}`
+        let total = 0
+        const mine: typeof rows = []
+        while (url) {
+          const j: any = await (await fetch(url)).json()
+          if (j.error) throw new Error(j.error.message)
+          for (const r of j.data ?? []) {
+            const spend = Number(r.spend ?? 0)
+            if (!spend) continue
+            mine.push({ day: r.date_start, accountId: acc.id, campaignId: String(r.campaign_id), campaignName: String(r.campaign_name ?? ""), spend: r2(spend * rate) })
+            total += spend
+          }
+          url = j.paging?.next ?? null
         }
-        url = j.paging?.next ?? null
+        rows.push(...mine)
+        accounts.push({ id: acc.id, name: acc.name, timezone: ai.timezone_name, currency, rate, rateAssumed: assumed, total: r2(total), taka: r2(total * rate) })
+      } catch (e: any) {
+        failed.push(acc.id)
+        accounts.push({ id: acc.id, name: acc.name, error: String(e?.message ?? e).slice(0, 200) })
       }
-      accounts.push({ id: acc.id, name: acc.name, timezone: ai.timezone_name, currency: ai.currency, total: Math.round(total * 100) / 100 })
     }
-    await ctx.runMutation(internal.profit.saveSpend, { days, rows, info: { accounts } })
+    if (failed.length === accounts.length) throw new ConvexError(`Meta: ${accounts[0]?.error ?? "can't be reached"}`)
+    // saved a month at a time, so a long range stays within what one database write can hold
+    for (let i = 0; i < days.length; i += 31) {
+      const part = days.slice(i, i + 31), last = i + 31 >= days.length
+      const set = new Set(part)
+      await ctx.runMutation(internal.profit.saveSpend, {
+        days: part, rows: rows.filter((r) => set.has(r.day)), keepAccounts: failed,
+        info: last ? { from: days[0], to: days[days.length - 1], rows: rows.length, accounts } : null,
+      })
+    }
     return { days: days.length, rows: rows.length, accounts }
   },
 })
@@ -131,13 +167,19 @@ export const viewer = internalQuery({
 
 // ---------------- the calculation ----------------
 type Outcome = "delivered" | "returned" | "cancelled" | "open"
+/** Where an order still in progress is. */
+const stageOf = (status: string, consignmentId: string | null): "shipped" | "preorder" | "waiting" =>
+  consignmentId || status === "in_transit" ? "shipped" : status === "pre_order" || status === "pre_order_bd" ? "preorder" : "waiting"
 const outcomeOf = (s: string): Outcome => DELIVERED.includes(s) ? "delivered" : RETURNED.includes(s) ? "returned" : s === "cancelled" ? "cancelled" : "open"
+
+/** Most orders listed row by row (one saved report has to stay under the database's 1 MB per record). */
+export const MAX_LISTED = 1500
 
 export async function buildProfit(ctx: any, from: number, to: number) {
   const fromDay = bdDay(from), toDay = bdDay(to)
   const orders: any[] = []
   let cursor: string | null = null
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 250; i++) {
     const r: any = await ctx.runQuery(internal.profit.ordersPage, { from, to, cursor })
     orders.push(...r.rows)
     if (r.isDone) break
@@ -220,6 +262,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     const profit = outcome === "open" ? null : revenue - cogs - courier - pack - meta
     rows.push({
       id: o.id, invoice: o.invoice, createdAt: o.createdAt, status: o.status, outcome, source: o.source, customer: o.customer,
+      stage: outcome === "open" ? stageOf(o.status, o.consignmentId) : null,
       campaign: camp ? camp.name : null, campaignTag: o.campaignId, value: o.total,
       metaBasis: camp ? (shared ? "campaign+day" : "campaign") : shared ? "day" : "none",
       items: o.items.map((i: any) => `${i.name}${i.attrs ? ` - ${i.attrs}` : ""}${i.qty > 1 ? ` ×${i.qty}` : ""}`),
@@ -253,13 +296,17 @@ export async function buildProfit(ctx: any, from: number, to: number) {
 
   // 5. By product (an order's costs shared between its items by value)
   const prod = new Map<string, any>()
+  const emptyProd = (name: string) => ({ name, delivered: 0, returned: 0, cancelled: 0, open: 0, revenue: 0, productCost: 0, courier: 0, packaging: 0, meta: 0, profit: 0 })
   for (const r of rows) {
-    if (r.outcome === "open") continue
+    if (r.outcome === "open") { // pairs still in progress: counted, but no money until they finish
+      for (const i of r._items) { const p = prod.get(i.name) ?? emptyProd(i.name); p.open += i.qty; prod.set(i.name, p) }
+      continue
+    }
     const totalVal = r._items.reduce((t: number, i: any) => t + i.value, 0) || 1
     for (const i of r._items) {
       const share = i.value / totalVal
       const c = (i.variantId && ref.cost[i.variantId]) ?? ref.costBySku[i.sku] ?? 0
-      const p = prod.get(i.name) ?? { name: i.name, delivered: 0, returned: 0, cancelled: 0, revenue: 0, productCost: 0, courier: 0, packaging: 0, meta: 0, profit: 0 }
+      const p = prod.get(i.name) ?? emptyProd(i.name)
       p[r.outcome] += i.qty
       const rev = r.outcome === "delivered" ? i.value + (r.revenue - r._items.reduce((t: number, x: any) => t + x.value, 0)) * share : r.revenue * share
       const cogs = r.outcome === "delivered" || r.status === "damaged" ? c * i.qty : 0
@@ -277,8 +324,46 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     fixed += fixedMonth / new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()
   }
   const finishedProfit = outcomes.delivered.profit + outcomes.returned.profit + outcomes.cancelled.profit
-
   const r2 = (n: number) => Math.round(n * 100) / 100
+
+  // 7. Orders still in progress. Nothing here is profit yet. Shown: what is tied up in them (pairs at cost, Meta
+  //    already spent) and what they would leave if they finish the way this period's finished orders did.
+  const fin = { d: outcomes.delivered.orders, r: outcomes.returned.orders, c: outcomes.cancelled.orders }
+  const avg = (rs: any[], f: (r: any) => number) => rs.length ? rs.reduce((t, r) => t + f(r), 0) / rs.length : 0
+  const delRows = rows.filter((r) => r.outcome === "delivered"), retRows = rows.filter((r) => r.outcome === "returned")
+  const courierDel = avg(delRows.filter((r) => r.courier > 0), (r) => r.courier)
+  const courierRet = avg(retRows.filter((r) => r.courier > 0), (r) => r.courier)
+  const collectedRet = avg(retRows, (r) => r.revenue)
+  const pShipDel = fin.d + fin.r ? fin.d / (fin.d + fin.r) : null // of parcels that finished: share delivered
+  const pCancel = fin.d + fin.r + fin.c ? fin.c / (fin.d + fin.r + fin.c) : null // of orders that finished: share cancelled
+  const enough = fin.d + fin.r >= 10
+  const open = rows.filter((r) => r.outcome === "open")
+  const stages: Record<string, any> = {}
+  let expected = 0
+  for (const r of open) {
+    const st = (stages[r.stage] ??= { orders: 0, pairs: 0, value: 0, productCost: 0, meta: 0 })
+    const pairs = r._items.reduce((t: number, i: any) => t + i.qty, 0)
+    st.orders++; st.pairs += pairs; st.value += r.value; st.productCost += r.productCost; st.meta += r.meta
+    if (enough && pShipDel != null) {
+      const go = r.stage === "shipped" ? 1 : 1 - (pCancel ?? 0)
+      const cD = r.courier > 0 ? r.courier : courierDel
+      const ifDelivered = r.value - r.productCost - cD - packaging
+      const ifReturned = collectedRet - courierRet - packaging
+      expected += go * (pShipDel * ifDelivered + (1 - pShipDel) * ifReturned) - r.meta
+    }
+  }
+  for (const k of Object.keys(stages)) for (const f of ["value", "productCost", "meta"]) stages[k][f] = r2(stages[k][f])
+  const pending = {
+    orders: open.length,
+    pairs: open.reduce((t, r) => t + r._items.reduce((x: number, i: any) => x + i.qty, 0), 0),
+    value: open.reduce((t, r) => t + r.value, 0),
+    productCost: open.reduce((t, r) => t + r.productCost, 0),
+    metaHeld: r2(outcomes.open.meta),
+    stages,
+    expectedProfit: enough && pShipDel != null ? Math.round(expected) : null,
+    basis: { deliveredShare: pShipDel == null ? null : r2(pShipDel), cancelledShare: pCancel == null ? null : r2(pCancel), finished: fin.d + fin.r + fin.c },
+  }
+  const costMissing = rows.filter((r) => r.costMissing && (r.outcome === "delivered" || r.status === "damaged")).length
   return {
     from, to, fromDay, toDay, builtAt: Date.now(), sync: ref.sync,
     meta: {
@@ -292,15 +377,19 @@ export async function buildProfit(ctx: any, from: number, to: number) {
       chatOrders: rows.filter((r) => chatSource(r.source)).length,
       unlinkedCampaigns: [...unlinked.entries()].map(([id, u]) => ({ id, name: u.name, spend: r2(u.spend) })).sort((a, b) => b.spend - a.spend).slice(0, 15),
     },
-    outcomes, packaging,
+    outcomes, packaging, pending,
     fixed: { month: fixedMonth, period: Math.round(fixed) },
     totals: {
       orders: rows.length, finishedProfit: r2(finishedProfit),
       netProfit: r2(finishedProfit - metaUnlinked - fixed),
       deliveredRevenue: outcomes.delivered.revenue,
+      /** delivered orders whose product cost isn't in Ops (counted as ৳0 cost, so profit there is too high) */
+      costMissing,
     },
     products: [...prod.values()].map((p) => ({ ...p, revenue: Math.round(p.revenue), productCost: Math.round(p.productCost), courier: Math.round(p.courier), packaging: Math.round(p.packaging), meta: Math.round(p.meta), profit: Math.round(p.profit) })).sort((a, b) => b.delivered + b.returned - (a.delivered + a.returned)),
-    orders: rows.sort((a, b) => b.createdAt - a.createdAt).map(({ _items, ...r }) => r),
+    // a long range (e.g. "Till now") lists only the newest orders, so the page stays fast; every total above uses all of them
+    ordersTotal: rows.length,
+    orders: rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_LISTED).map(({ _items, ...r }) => r),
   }
 }
 
@@ -317,10 +406,19 @@ export const report = action({
       try { await ctx.runAction(internal.profit.syncSpend, { from: fromDay, to: until }) } catch { /* Meta not reachable: show what we have */ }
       await ctx.runMutation(internal.dashboard.writeCache, { key: `profit:${from}:${to}`, value: null })
     }
-    let data: any = await cached(ctx, `profit:${from}:${to}`, 3 * 60000, () => buildProfit(ctx, from, to))
+    const key = `profit:${from}:${to}`
+    const save = async (value: any) => { try { await ctx.runMutation(internal.dashboard.writeCache, { key, value }) } catch { /* too big to keep: worked out fresh next time */ } }
+    let data: any
+    let built: any = null
+    try {
+      data = await cached(ctx, key, 3 * 60000, async () => (built = await buildProfit(ctx, from, to)))
+    } catch (e) {
+      if (!built) throw e
+      data = built // worked out, but too big to keep a saved copy of (very long range): still answer
+    }
     if (!data) { // cleared by "Refresh from Meta"
       data = await buildProfit(ctx, from, to)
-      await ctx.runMutation(internal.dashboard.writeCache, { key: `profit:${from}:${to}`, value: data })
+      await save(data)
     }
     if (who.manager) return { ...data, manager: true }
     // Team members see every order's profit; salary, rent and other fixed costs stay with managers.
@@ -339,6 +437,15 @@ export const refreshSpend = action({
     const r = await ctx.runAction(internal.profit.syncSpend, { from: bdDay(from), to: bdDay(Math.min(to, Date.now())) })
     await ctx.runMutation(internal.dashboard.writeCache, { key: `profit:${from}:${to}`, value: null })
     return r
+  },
+})
+/** The day of the first order in Ops, where "Till now" starts. */
+export const firstDay = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await currentStaff(ctx))) return null
+    const o = await ctx.db.query("orders").withIndex("by_created").order("asc").first()
+    return o ? bdDay(o.createdAt) : null
   },
 })
 export const spendFrom = internalQuery({ args: {}, handler: async (ctx) => (await getSetting<string>(ctx, "metaSpendFrom")) ?? null })

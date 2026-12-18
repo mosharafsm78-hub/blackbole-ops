@@ -84,35 +84,63 @@ function SettingsPage() {
 
 // ---------------- Meta ads ----------------
 // Ad spend for the Target page (daily ad budget, MER) and the Ads page. Reads only; never changes an ad.
+type AdAccountRow = { id: string; name: string; locationId?: string; currency?: string; bdtRate?: number }
 function MetaAdsTab() {
   const cur = useQuery(api.admin.adsSettings)
   const save = useMutation(api.admin.saveAdsSettings)
-  const [acc, setAcc] = useState<string | null>(null)
-  const [name, setName] = useState<string | null>(null)
+  const [rows, setRows] = useState<AdAccountRow[] | null>(null)
   const [token, setToken] = useState("")
   const [pixel, setPixel] = useState<string | null>(null)
   const [capi, setCapi] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   if (cur === undefined) return <Loading />
-  const first = cur?.accounts[0]
   const pixelId = pixel ?? cur?.pixelId ?? ""
   const capiOn = capi ?? cur?.capi ?? true
-  const id = acc ?? first?.id ?? "1112103738022472"
-  const label = name ?? first?.name ?? "BlackBole BDT"
+  // every ad account BlackBole's ads run from; spend from all of them is added up (a dollar account turned into taka)
+  const list: AdAccountRow[] = rows ?? (cur?.accounts.length ? cur.accounts : [{ id: "1112103738022472", name: "BlackBole BDT" }])
+  const edit = (i: number, patch: Partial<AdAccountRow>) => setRows(list.map((r, j) => (j === i ? { ...r, ...patch } : r)))
+  const valid = list.length > 0 && list.every((r) => r.id.trim())
   return (
-    <Section title="Meta ads" sub={<>Lets the Target page read ad spend, so it can work out today&apos;s ad budget and the most you can spend. Use the same token as Marketing OS (Graph API Explorer → Generate → Extend). {cur?.hasToken ? <Pill tone="green">Token saved</Pill> : <Pill tone="amber">No token yet</Pill>}</>}>
+    <Section title="Meta ads" sub={<>Lets the Target, Ads and Profit pages read ad spend. Add every ad account BlackBole&apos;s ads run from. Use the same token as Marketing OS (Graph API Explorer → Generate → Extend). {cur?.hasToken ? <Pill tone="green">Token saved</Pill> : <Pill tone="amber">No token yet</Pill>}</>}>
       <div className="grid max-w-xl gap-3">
-        <div className="grid gap-1.5"><Label htmlFor="meta-acc">Ad account number</Label><Input id="meta-acc" value={id} onChange={(e) => setAcc(e.target.value)} /></div>
-        <div className="grid gap-1.5"><Label htmlFor="meta-name">Name</Label><Input id="meta-name" value={label} onChange={(e) => setName(e.target.value)} /></div>
+        {list.map((r, i) => {
+          const usd = (r.currency ?? "BDT").toUpperCase() !== "BDT"
+          return (
+            <div key={i} className="grid gap-2 rounded-lg border p-3">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-1.5"><Label htmlFor={`meta-acc-${i}`}>Ad account number</Label><Input id={`meta-acc-${i}`} value={r.id} onChange={(e) => edit(i, { id: e.target.value })} /></div>
+                <div className="grid gap-1.5"><Label htmlFor={`meta-name-${i}`}>Name</Label><Input id={`meta-name-${i}`} value={r.name} onChange={(e) => edit(i, { name: e.target.value })} /></div>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label htmlFor={`meta-cur-${i}`}>Spends in</Label>
+                  <select id={`meta-cur-${i}`} className="h-9 rounded-md border bg-background px-2 text-sm" value={usd ? "USD" : "BDT"} onChange={(e) => edit(i, { currency: e.target.value })}>
+                    <option value="BDT">Taka (BDT)</option>
+                    <option value="USD">US dollars (USD)</option>
+                  </select>
+                </div>
+                {usd && <div className="grid gap-1.5"><Label htmlFor={`meta-rate-${i}`}>Taka you pay for $1</Label><Input id={`meta-rate-${i}`} inputMode="decimal" placeholder="127" value={r.bdtRate ?? ""} onChange={(e) => edit(i, { bdtRate: Number(e.target.value) || undefined })} /></div>}
+              </div>
+              {list.length > 1 && <div><Button variant="ghost" size="sm" onClick={() => setRows(list.filter((_, j) => j !== i))}>Remove this account</Button></div>}
+            </div>
+          )
+        })}
+        <div><Button variant="outline" size="sm" onClick={() => setRows([...list, { id: "", name: "", currency: "USD" }])}>Add another ad account</Button></div>
         <div className="grid gap-1.5"><Label htmlFor="meta-token">Access token</Label><Input id="meta-token" type="password" autoComplete="new-password" placeholder={cur?.hasToken ? "Saved – leave blank to keep" : "EAA…"} value={token} onChange={(e) => setToken(e.target.value)} /></div>
         <div className="grid gap-1.5"><Label htmlFor="meta-pixel">Pixel (dataset) ID</Label><Input id="meta-pixel" inputMode="numeric" placeholder="Events Manager → your pixel → Settings" value={pixelId} onChange={(e) => setPixel(e.target.value)} /></div>
         <label className="flex items-start gap-2 rounded-lg border p-3 text-sm">
           <input type="checkbox" className="mt-1" checked={capiOn} onChange={(e) => setCapi(e.target.checked)} />
           <span><b>Tell Meta about confirmed orders (Conversions API)</b><br /><span className="text-xs text-muted-foreground">When an order is Approved, Ops sends Meta a Purchase for it (with the order&apos;s own time, the phone number hashed, the order value); Delivered and Returned follow. The ads then learn from people who really take the parcel, not from everyone who places a COD order. Needs the pixel ID above.</span></span>
         </label>
-        <div><Button disabled={busy || !id.trim() || (!token.trim() && !cur?.hasToken)} onClick={async () => {
+        <div><Button disabled={busy || !valid || (!token.trim() && !cur?.hasToken)} onClick={async () => {
           setBusy(true)
-          try { await save({ token: token.trim() || undefined, accounts: [{ id: id.trim(), name: label.trim() || id.trim() }], pixelId: pixelId.trim(), capi: capiOn }); setToken(""); toast.success("Meta ads saved") } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
+          try {
+            const accounts = list.map((r) => {
+              const usd = (r.currency ?? "BDT").toUpperCase() !== "BDT"
+              return { id: r.id.trim(), name: r.name.trim() || r.id.trim(), ...(r.locationId ? { locationId: r.locationId } : {}), currency: usd ? "USD" : "BDT", ...(usd && r.bdtRate ? { bdtRate: r.bdtRate } : {}) }
+            })
+            await save({ token: token.trim() || undefined, accounts, pixelId: pixelId.trim(), capi: capiOn }); setToken(""); setRows(null); toast.success("Meta ads saved")
+          } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
         }}>Save</Button></div>
       </div>
     </Section>

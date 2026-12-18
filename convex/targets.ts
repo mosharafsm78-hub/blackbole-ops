@@ -10,6 +10,7 @@
 // reading a whole month of documents in one query. The gathered numbers are cached for a few minutes (shared by
 // everyone who opens the dashboard); the target itself and the plan are read fresh on every call.
 import { v, ConvexError } from "convex/values"
+import { takaRate, accountCurrency, type MetaAccount } from "./metaMoney"
 import { internal } from "./_generated/api"
 import type { Doc } from "./_generated/dataModel"
 import { action, internalAction, internalQuery, query, type ActionCtx } from "./_generated/server"
@@ -661,15 +662,18 @@ async function gatherGross(ctx: ActionCtx, now: number): Promise<Gathered> {
 }
 
 /** Daily Meta ad spend (account level) between two instants; null when Meta returns an error. */
-async function fetchSpend(conf: { token: string; accounts: { id: string }[] }, fromMs: number, toMs: number): Promise<Record<string, number> | null> {
+async function fetchSpend(conf: { token: string; accounts: MetaAccount[] }, fromMs: number, toMs: number): Promise<Record<string, number> | null> {
   const range = encodeURIComponent(JSON.stringify({ since: dhakaDay(fromMs), until: dhakaDay(toMs) }))
   const byDay: Record<string, number> = {}
   for (const acc of conf.accounts) {
+    // in taka: a dollar account's spend is turned into taka (Settings → Meta Ads rate)
+    const { rate } = takaRate(acc, await accountCurrency(conf.token, acc.id))
+    if (!rate) return null
     const url = `https://graph.facebook.com/v21.0/act_${acc.id}/insights?level=account&time_increment=1&fields=spend&limit=100&time_range=${range}&access_token=${encodeURIComponent(conf.token)}`
     try {
       const json: any = await (await fetch(url)).json()
       if (json.error) return null
-      for (const r of json.data ?? []) byDay[r.date_start] = (byDay[r.date_start] ?? 0) + Number(r.spend ?? 0)
+      for (const r of json.data ?? []) byDay[r.date_start] = (byDay[r.date_start] ?? 0) + Number(r.spend ?? 0) * rate
     } catch { return null }
   }
   return byDay
