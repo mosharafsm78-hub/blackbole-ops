@@ -285,8 +285,9 @@ function whyLosing(p: any): { text: string; n: number } {
   const beforeMeta = (p.deliveredProfit ?? 0) + (p.deliveredMeta ?? 0)
   const parts: { text: string; n: number }[] = []
   if ((p.deliveredProfit ?? 0) < 0) {
+    const perPair = p.delivered ? (p.deliveredRevenue ?? 0) / p.delivered : 0
     parts.push(p.delivered && beforeMeta < 0
-      ? { text: `Price is too low: each delivered pair loses ${taka(Math.round(-beforeMeta / p.delivered))} before any Meta`, n: p.deliveredProfit }
+      ? { text: perPair < 200 ? "Delivered for ৳0 or almost nothing: check for exchange or gift orders" : `Price too low: ${taka(Math.round(perPair))} a pair doesn't cover cost, Pathao and box`, n: p.deliveredProfit }
       : { text: `High Meta: ${taka(Math.round(p.deliveredMeta / Math.max(1, p.delivered)))} per delivered pair, more than the ${taka(Math.round(beforeMeta / Math.max(1, p.delivered)))} a pair leaves`, n: p.deliveredProfit })
   }
   if ((p.returnLoss ?? 0) < 0) parts.push({ text: `High returns: ${p.returned} of ${parcels} parcels came back (${Math.round((p.returned / Math.max(1, parcels)) * 100)}%)`, n: p.returnLoss })

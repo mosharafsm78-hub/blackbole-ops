@@ -296,7 +296,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
 
   // 5. By product (an order's costs shared between its items by value)
   const prod = new Map<string, any>()
-  const emptyProd = (name: string) => ({ name, delivered: 0, returned: 0, cancelled: 0, open: 0, revenue: 0, productCost: 0, courier: 0, packaging: 0, meta: 0, profit: 0, deliveredProfit: 0, deliveredMeta: 0, returnLoss: 0, cancelLoss: 0 })
+  const emptyProd = (name: string) => ({ name, delivered: 0, returned: 0, cancelled: 0, open: 0, revenue: 0, productCost: 0, courier: 0, packaging: 0, meta: 0, profit: 0, deliveredProfit: 0, deliveredMeta: 0, deliveredRevenue: 0, returnLoss: 0, cancelLoss: 0 })
   for (const r of rows) {
     if (r.outcome === "open") { // pairs still in progress: counted, but no money until they finish
       for (const i of r._items) { const p = prod.get(i.name) ?? emptyProd(i.name); p.open += i.qty; prod.set(i.name, p) }
@@ -314,7 +314,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
       const lp = rev - cogs - r.courier * share - r.packaging * share - r.meta * share
       p.profit += lp
       // where the money went for this product, so the page can say why it loses money
-      if (r.outcome === "delivered") { p.deliveredProfit += lp; p.deliveredMeta += r.meta * share }
+      if (r.outcome === "delivered") { p.deliveredProfit += lp; p.deliveredMeta += r.meta * share; p.deliveredRevenue += rev }
       else if (r.outcome === "returned") p.returnLoss += lp
       else p.cancelLoss += lp
       prod.set(i.name, p)
@@ -391,7 +391,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
       /** delivered orders whose product cost isn't in Ops (counted as ৳0 cost, so profit there is too high) */
       costMissing,
     },
-    products: [...prod.values()].map((p) => ({ ...p, revenue: Math.round(p.revenue), productCost: Math.round(p.productCost), courier: Math.round(p.courier), packaging: Math.round(p.packaging), meta: Math.round(p.meta), profit: Math.round(p.profit), deliveredProfit: Math.round(p.deliveredProfit), deliveredMeta: Math.round(p.deliveredMeta), returnLoss: Math.round(p.returnLoss), cancelLoss: Math.round(p.cancelLoss) })).sort((a, b) => b.delivered + b.returned - (a.delivered + a.returned)),
+    products: [...prod.values()].map((p) => ({ ...p, revenue: Math.round(p.revenue), productCost: Math.round(p.productCost), courier: Math.round(p.courier), packaging: Math.round(p.packaging), meta: Math.round(p.meta), profit: Math.round(p.profit), deliveredProfit: Math.round(p.deliveredProfit), deliveredMeta: Math.round(p.deliveredMeta), deliveredRevenue: Math.round(p.deliveredRevenue), returnLoss: Math.round(p.returnLoss), cancelLoss: Math.round(p.cancelLoss) })).sort((a, b) => b.delivered + b.returned - (a.delivered + a.returned)),
     // a long range (e.g. "Till now") lists only the newest orders, so the page stays fast; every total above uses all of them
     ordersTotal: rows.length,
     orders: rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_LISTED).map(({ _items, ...r }) => r),
