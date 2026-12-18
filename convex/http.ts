@@ -25,7 +25,7 @@ const http = httpRouter()
 
 auth.addHttpRoutes(http)
 
-// Server health for the push-week watch (token-protected, no business data)
+// Server health for the push-week watch (server numbers only, no business data)
 http.route({ path: "/health", method: "GET", handler: healthHttp })
 http.route({ path: "/shopify/orders", method: "POST", handler: shopifyWebhook })
 http.route({ path: "/pathao/webhook", method: "POST", handler: pathaoWebhook })

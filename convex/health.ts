@@ -1,11 +1,10 @@
-// Read-only health check for the push-week watch (Dec 2026). GET /health?token=… (or header X-Health-Token).
+// Read-only health check for the push-week watch (Dec 2026). GET /health
 // Answers CPU, memory and disk of the server plus how long a typical page read takes, and a status word.
-// It holds no business data: no orders, names, numbers or money. The token lives in the Convex env HEALTH_TOKEN
-// (made once by scripts/after-deploy.mjs); without the right token it answers 401 and does nothing.
+// It holds no business data (no orders, names, phone numbers or money), so a scheduled check can call it without a
+// sign-in or a secret. One answer is kept for 30 seconds, so repeated calls cost the server almost nothing.
 import { v } from "convex/values"
-import { httpAction, internalQuery, query } from "./_generated/server"
+import { httpAction, internalQuery } from "./_generated/server"
 import { internal } from "./_generated/api"
-import { currentStaff } from "./lib"
 
 /** Warning levels. warn = keep an eye on it; alert = pages will feel slow or the server is close to full. */
 export const LEVELS = {
@@ -42,22 +41,13 @@ export const probe = internalQuery({
   },
 })
 
-/** The health token, for the owner (Super Admin) only. */
-export const token = query({
-  args: {},
-  handler: async (ctx) => {
-    const s = await currentStaff(ctx)
-    if (!s || !s.perms.includes("*")) return null
-    return process.env.HEALTH_TOKEN ?? null
-  },
-})
+const CACHE_KEY = "health:last"
+const CACHE_MS = 30_000
 
-export const healthHttp = httpAction(async (ctx, req) => {
-  const expected = process.env.HEALTH_TOKEN
-  const url = new URL(req.url)
-  const given = req.headers.get("X-Health-Token") ?? url.searchParams.get("token") ?? ""
-  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" }
-  if (!expected || expected.length < 24 || given !== expected) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers })
+export const healthHttp = httpAction(async (ctx) => {
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" }
+  const hit = await ctx.runQuery(internal.dashboard.readCacheSystem, { key: CACHE_KEY })
+  if (hit && Date.now() - hit.at < CACHE_MS) return new Response(JSON.stringify({ ...hit.value, cachedSeconds: Math.round((Date.now() - hit.at) / 1000) }), { status: 200, headers })
   const started = Date.now()
   let sampleQueryMs: number | null = null
   try {
@@ -67,5 +57,7 @@ export const healthHttp = httpAction(async (ctx, req) => {
   } catch { sampleQueryMs = null }
   const s = await ctx.runAction(internal.healthNode.sample, {})
   const { status, reasons } = healthStatus(s, sampleQueryMs)
-  return new Response(JSON.stringify({ status, reasons, at: new Date().toISOString(), ...s, sampleQueryMs, tookMs: Date.now() - started, levels: LEVELS }), { status: 200, headers })
+  const body = { status, reasons, at: new Date().toISOString(), ...s, sampleQueryMs, tookMs: Date.now() - started, levels: LEVELS }
+  try { await ctx.runMutation(internal.dashboard.writeCache, { key: CACHE_KEY, value: body }) } catch { /* answer anyway */ }
+  return new Response(JSON.stringify({ ...body, cachedSeconds: 0 }), { status: 200, headers })
 })

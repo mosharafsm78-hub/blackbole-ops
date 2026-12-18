@@ -1,51 +1,25 @@
 import { convexTest } from "convex-test"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import schema from "../../convex/schema"
-import { api } from "../../convex/_generated/api"
 import { healthStatus } from "../../convex/health"
 
 const makeT = () => convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
-const TOKEN = "a".repeat(48)
 
 describe("health check", () => {
-  afterEach(() => vi.unstubAllEnvs())
-
-  it("refuses without the right token", async () => {
-    vi.stubEnv("HEALTH_TOKEN", TOKEN)
+  it("answers server numbers only, with a status, and reuses one answer for 30 seconds", async () => {
     const t = makeT()
-    expect((await t.fetch("/health")).status).toBe(401)
-    expect((await t.fetch("/health?token=wrong")).status).toBe(401)
-  })
-
-  it("refuses when no token is set up", async () => {
-    const t = makeT()
-    expect((await t.fetch("/health?token=")).status).toBe(401)
-  })
-
-  it("answers server numbers only, with a status", async () => {
-    vi.stubEnv("HEALTH_TOKEN", TOKEN)
-    const t = makeT()
-    const res = await t.fetch(`/health?token=${TOKEN}`)
+    const res = await t.fetch("/health")
     expect(res.status).toBe(200)
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*")
     const body = await res.json()
     expect(["ok", "warn", "alert"]).toContain(body.status)
     expect(body.cores).toBeGreaterThan(0)
     expect(typeof body.sampleQueryMs).toBe("number")
     expect(Object.keys(body).sort()).toEqual(
-      ["at", "cores", "cpuPercent", "diskTotalGb", "diskUsedPercent", "levels", "load1", "load15", "load5", "memTotalGb", "memUsedPercent", "reasons", "sampleQueryMs", "status", "tookMs", "uptimeHours"].sort(),
+      ["at", "cachedSeconds", "cores", "cpuPercent", "diskTotalGb", "diskUsedPercent", "levels", "load1", "load15", "load5", "memTotalGb", "memUsedPercent", "reasons", "sampleQueryMs", "status", "tookMs", "uptimeHours"].sort(),
     )
-    const viaHeader = await t.fetch("/health", { headers: { "X-Health-Token": TOKEN } })
-    expect(viaHeader.status).toBe(200)
-  })
-
-  it("gives the token to the owner only", async () => {
-    vi.stubEnv("HEALTH_TOKEN", TOKEN)
-    const t = makeT()
-    expect(await t.query(api.health.token, {})).toBeNull()
-    const userId = await t.run((ctx) => ctx.db.insert("users", { email: "emon@blackbole.com" }))
-    const as = t.withIdentity({ subject: `${userId}|s1` })
-    await as.mutation(api.team.claim, { name: "Emon" })
-    expect(await as.query(api.health.token, {})).toBe(TOKEN)
+    const again = await (await t.fetch("/health")).json()
+    expect(again.at).toBe(body.at)
   })
 
   it("rates the numbers against the warning levels", () => {
