@@ -138,6 +138,21 @@ describe("profit page", () => {
     expect(r2.pending.preorderCancelled.orders).toBe(0)
   })
 
+  it("gives an exchange parcel no Meta and no product cost: the old pair comes back to stock", async () => {
+    const { t, as, order } = await setup()
+    await t.mutation(internal.profit.saveSpend, { days: ["2026-11-10"], info: {}, rows: [{ day: "2026-11-10", accountId: "1", campaignId: "111", campaignName: "Veyron sale", spend: 600 }] })
+    await order("Website", "111", "delivered_paid", { consignmentId: "C1", courierCost: 105 })
+    const ex = await order("Website", "111", "delivered_paid", { isExchange: true, total: 0, courierCost: 60 })
+    const from = Date.parse("2026-11-01T00:00:00+06:00"), to = Date.parse("2026-11-30T23:59:59+06:00")
+    const r = await as.action(api.profit.report, { from, to })
+    const e = r.orders.find((o: any) => o.id === ex)
+    expect(e.meta).toBe(0)
+    expect(e.cogs).toBe(0)
+    expect(e.profit).toBeCloseTo(-60 - 50, 5) // Pathao and box only
+    expect(r.outcomes.delivered.meta).toBeCloseTo(600, 5) // all of the day's Meta on the real order
+    expect(r.outcomes.delivered.productCost).toBe(700)
+  })
+
   it("treats a product marked pre-order as not arrived, even with no order in the Pre-Order tab", async () => {
     const { t, as, order } = await setup()
     const p = (await t.run((ctx) => ctx.db.query("products").collect()))[0]

@@ -222,7 +222,8 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     return id ? `${day}|${id}` : null
   }
   const ordersPerKey = new Map<string, number>()
-  for (const o of orders) { const k = linkOf(o); if (k && spendKey.has(k)) ordersPerKey.set(k, (ordersPerKey.get(k) ?? 0) + 1) }
+  // An exchange parcel replaces a pair already sold: no ad brought it, so it takes no Meta (the first order carries it).
+  for (const o of orders) { if (o.isExchange) continue; const k = linkOf(o); if (k && spendKey.has(k)) ordersPerKey.set(k, (ordersPerKey.get(k) ?? 0) + 1) }
 
   // 1b. The rest of each day's spend (campaigns with no traceable order) is shared by that day's untraced orders;
   //     if every order that day was traced, by all of that day's orders. Only a day with no orders keeps it unshared.
@@ -234,6 +235,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   const traced = (o: any) => { const k = linkOf(o); return !!(k && spendKey.has(k)) }
   const dayOrders = new Map<string, { all: number; untraced: number }>()
   for (const o of orders) {
+    if (o.isExchange) continue
     const d = bdDay(o.createdAt)
     const x = dayOrders.get(d) ?? { all: 0, untraced: 0 }
     x.all++; if (!traced(o)) x.untraced++
@@ -254,10 +256,10 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     // a pre-order cancelled before its pairs came: held, not a loss yet (see above)
     const heldCancel = o.status === "cancelled" && preWaiting
     const outcome: Outcome = heldCancel ? "open" : outcomeOf(o.status)
-    const k = linkOf(o)
+    const k = o.isExchange ? null : linkOf(o)
     const camp = k ? spendKey.get(k) : undefined
     const campMeta = camp ? camp.spend / (ordersPerKey.get(k!) ?? 1) : 0
-    const shared = shareOf(o)
+    const shared = o.isExchange ? 0 : shareOf(o)
     const meta = campMeta + shared
     metaOnOrders += meta
     let productCost = 0, costMissing = false
@@ -272,13 +274,14 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     else if (o.consignmentId && o.courierFee != null && outcome !== "cancelled") { courier = o.courierFee; courierNote = "booked" }
     const pack = shipped && outcome !== "cancelled" ? packaging : 0
     let revenue = 0, cogs = 0
-    if (outcome === "delivered") { revenue = o.total; cogs = productCost }
+    // a delivered exchange swaps pairs: the old pair comes back to stock, so no product cost, only Pathao and box
+    if (outcome === "delivered") { revenue = o.total; cogs = o.isExchange ? 0 : productCost }
     else if (outcome === "returned") { revenue = o.courierCollected ?? 0; cogs = o.status === "damaged" ? productCost : 0 }
     const profit = outcome === "open" ? null : revenue - cogs - courier - pack - meta
     rows.push({
       id: o.id, invoice: o.invoice, createdAt: o.createdAt, status: o.status, outcome, source: o.source, customer: o.customer,
       stage: outcome !== "open" ? null : !o.consignmentId && o.status !== "in_transit" && (heldCancel || preFlag(o)) ? "preorder" : stageOf(o.status, o.consignmentId),
-      heldCancel,
+      heldCancel, isExchange: !!o.isExchange,
       campaign: camp ? camp.name : null, campaignTag: o.campaignId, value: o.total,
       metaBasis: camp ? (shared ? "campaign+day" : "campaign") : shared ? "day" : "none",
       items: o.items.map((i: any) => `${i.name}${i.attrs ? ` - ${i.attrs}` : ""}${i.qty > 1 ? ` ×${i.qty}` : ""}`),
@@ -325,7 +328,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
       const p = prod.get(i.name) ?? emptyProd(i.name)
       p[r.outcome] += i.qty
       const rev = r.outcome === "delivered" ? i.value + (r.revenue - r._items.reduce((t: number, x: any) => t + x.value, 0)) * share : r.revenue * share
-      const cogs = r.outcome === "delivered" || r.status === "damaged" ? c * i.qty : 0
+      const cogs = (r.outcome === "delivered" && !r.isExchange) || r.status === "damaged" ? c * i.qty : 0
       p.revenue += rev; p.productCost += cogs; p.courier += r.courier * share; p.packaging += r.packaging * share; p.meta += r.meta * share
       const lp = rev - cogs - r.courier * share - r.packaging * share - r.meta * share
       p.profit += lp
@@ -375,7 +378,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     if (enough && pShipDel != null) {
       const go = r.stage === "shipped" ? 1 : 1 - (pCancel ?? 0)
       const cD = r.courier > 0 ? r.courier : courierDel
-      const ifDelivered = r.value - r.productCost - cD - packaging
+      const ifDelivered = r.value - (r.isExchange ? 0 : r.productCost) - cD - packaging
       const ifReturned = collectedRet - courierRet - packaging
       expected += go * (pShipDel * ifDelivered + (1 - pShipDel) * ifReturned) - r.meta
     }
@@ -393,7 +396,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     expectedProfit: enough && pShipDel != null ? Math.round(expected) : null,
     basis: { deliveredShare: pShipDel == null ? null : r2(pShipDel), cancelledShare: pCancel == null ? null : r2(pCancel), finished: fin.d + fin.r + fin.c },
   }
-  const costMissing = rows.filter((r) => r.costMissing && (r.outcome === "delivered" || r.status === "damaged")).length
+  const costMissing = rows.filter((r) => r.costMissing && ((r.outcome === "delivered" && !r.isExchange) || r.status === "damaged")).length
   return {
     from, to, fromDay, toDay, builtAt: Date.now(), sync: ref.sync,
     meta: {
