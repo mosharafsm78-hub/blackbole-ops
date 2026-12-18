@@ -39,16 +39,30 @@ function InventoryPage() {
   // filters still look through everything, and "Show more" adds the rest.
   const [shown, setShown] = useState(150)
   useEffect(() => { setShown(150) }, [q, only, loc])
-  // Search and filters run on the server, which sends only the rows on screen (the page used to download all
-  // ~5,300 sizes on every open). Typing waits a moment before asking, and the last result stays up meanwhile.
-  const term = useDebounced(q.trim(), 250)
+  // The page used to download all ~5,300 sizes (2.3 MB) on every open. Now it opens with the first 150 rows only
+  // (one small answer shared by everyone). The full, slimmer list loads only when someone searches, filters or asks
+  // for more; after that, search and filters work in the browser as before, instantly.
   const locationId = loc === "all" ? undefined : (loc as Id<"locations">)
-  const fresh = useQuery(api.catalog.inventory, { locationId, q: term || undefined, only, limit: shown })
-  const data = useLast(fresh, loc)
+  const wantsAll = q.trim() !== "" || only !== "all" || shown > 150
+  const page = useQuery(api.catalog.inventory, wantsAll ? "skip" : { locationId, limit: 150 })
+  const full = useQuery(api.catalog.inventory, wantsAll ? { locationId } : "skip")
+  const [lastTotals, setLastTotals] = useState<{ loc: string; totals: NonNullable<typeof page>["totals"] } | null>(null)
+  const latest = (wantsAll ? full : page) ?? null
+  useEffect(() => { if (latest) setLastTotals({ loc, totals: latest.totals }) }, [latest, loc])
+  const totals = latest?.totals ?? (lastTotals && lastTotals.loc === loc ? lastTotals.totals : undefined)
+  const loadingRows = wantsAll ? full === undefined : page === undefined
   // Movements load only when that tab is opened.
   const logs = useQuery(api.catalog.stockLogs, tab === "logs" ? { locationId } : "skip")
-  const rows = data?.rows ?? []
-  const count = data?.count ?? 0
+  const filtered = useMemo(() => {
+    if (!wantsAll) return page?.rows ?? []
+    if (!full) return []
+    const t = q.trim().toLowerCase()
+    return full.rows
+      .filter((r) => !t || r.sku.toLowerCase().includes(t) || `${r.productName} ${r.title}`.toLowerCase().includes(t))
+      .filter((r) => only === "all" || (only === "low" ? r.available >= 0 && r.available <= 2 : r.available < 0))
+  }, [wantsAll, page, full, q, only])
+  const count = wantsAll ? filtered.length : page?.count ?? 0
+  const rows = filtered.slice(0, shown)
 
   return (
     <div>
@@ -70,15 +84,15 @@ function InventoryPage() {
           <TabsTrigger value="logs">Movements</TabsTrigger>
         </TabsList>
         <TabsContent value="stock">
-          {data === undefined || data === null ? <Loading /> : (
+          {totals === undefined || latest === null && !loadingRows ? <Loading /> : (
             <>
               <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-                <Stat label="Available units" value={data.totals.available} />
-                <Stat label="Shortage" value={data.totals.shortage} tone={data.totals.shortage ? "red" : undefined} hint="approved beyond stock" />
-                <Stat label="Processing" value={data.totals.processing} />
-                <Stat label="In transit" value={data.totals.inTransit} />
-                <Stat label="Stock value (MRP)" value={taka(data.totals.stockValue)} />
-                <Stat label="Stock cost" value={taka(data.totals.costValue)} />
+                <Stat label="Available units" value={totals.available} />
+                <Stat label="Shortage" value={totals.shortage} tone={totals.shortage ? "red" : undefined} hint="approved beyond stock" />
+                <Stat label="Processing" value={totals.processing} />
+                <Stat label="In transit" value={totals.inTransit} />
+                <Stat label="Stock value (MRP)" value={taka(totals.stockValue)} />
+                <Stat label="Stock cost" value={taka(totals.costValue)} />
               </div>
               <div className="mb-3 flex flex-wrap gap-2">
                 <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search SKU or product" className="max-w-xs" />
@@ -88,7 +102,7 @@ function InventoryPage() {
                   </Button>
                 ))}
               </div>
-              {rows.length === 0 ? <Empty title="Nothing to show">Add products, then record goods with Stock in.</Empty> : (
+              {loadingRows ? <Loading /> : rows.length === 0 ? <Empty title="Nothing to show">Add products, then record goods with Stock in.</Empty> : (
                 <div className="overflow-x-auto rounded-lg border bg-card">
                   <table className="w-full text-sm">
                     <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
@@ -321,20 +335,4 @@ function ClearDeleted() {
       </AlertDialog>
     </>
   )
-}
-
-/** `value`, but only after it has stayed the same for `ms`. */
-function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value)
-  useEffect(() => { const id = setTimeout(() => setV(value), ms); return () => clearTimeout(id) }, [value, ms])
-  return v
-}
-
-/** Keeps showing the last result while new search/filter rows load, so the table doesn't flash. A new warehouse
- *  (`key`) starts clean, so its numbers are never mixed with another warehouse's. */
-function useLast<T>(value: T | undefined, key: string): T | undefined {
-  const [last, setLast] = useState<{ key: string; value: T } | null>(null)
-  useEffect(() => { if (value !== undefined) setLast({ key, value }) }, [value, key])
-  if (value !== undefined) return value
-  return last && last.key === key ? last.value : undefined
 }
