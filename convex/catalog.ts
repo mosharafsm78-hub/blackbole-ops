@@ -326,10 +326,14 @@ export const inventory = query({
   handler: async (ctx, { locationId, q, only, limit }) => {
     const s = await currentStaff(ctx)
     if (!s) return null
-    // Products and sizes: from the small summary rows (convex/invMeta.ts) once they're filled, otherwise straight from
-    // the tables. Both give exactly the same list; the summary skips the big website data (~4 s on every rebuild).
+    // Products, sizes and stock: from the small summary rows (convex/invMeta.ts) once they're filled, otherwise
+    // straight from the tables. Both give exactly the same page; the summary skips the big website data and the
+    // ~40,000 stock rows, which every viewer re-read on every stock change.
     const variants: { _id: Id<"variants">; productId: Id<"products">; sku: string; label: string; price: number; purchasePrice: number; active: boolean }[] = []
     const pmap = new Map<string, { name: string; gone: boolean }>()
+    type StockLine = { variantId: string; locationId: string; available: number; processing: number; inTransit: number; returning: number; damaged: number }
+    let stock: Map<string, StockSum>
+    let srows: StockLine[] // used for the warehouse badges
     const ready = await ctx.db.query("cache").withIndex("by_key", (q) => q.eq("key", INV_META_READY)).unique()
     if (ready) {
       const metas = await ctx.db.query("invMeta").collect()
@@ -339,13 +343,25 @@ export const inventory = query({
         for (const x of m.v) all.push({ ...x, productId: m.productId })
       }
       all.sort((a, b) => a.ct - b.ct) // table order, so equal names keep the same order as before
-      for (const x of all) variants.push({ _id: x.id, productId: x.productId, sku: x.sku, label: x.label, price: x.price, purchasePrice: x.cost, active: x.active })
+      stock = new Map()
+      srows = []
+      for (const x of all) {
+        variants.push({ _id: x.id, productId: x.productId, sku: x.sku, label: x.label, price: x.price, purchasePrice: x.cost, active: x.active })
+        for (const st of x.s ?? []) {
+          if (locationId && st.l !== locationId) continue
+          const sum = stock.get(x.id) ?? emptySum()
+          sum.available += st.a; sum.processing += st.p; sum.inTransit += st.t; sum.returning += st.r; sum.damaged += st.d; sum.fake += st.f
+          stock.set(x.id, sum)
+          srows.push({ variantId: x.id, locationId: st.l, available: st.a, processing: st.p, inTransit: st.t, returning: st.r, damaged: st.d })
+        }
+      }
     } else {
       for (const p of await ctx.db.query("products").collect()) pmap.set(p._id, { name: p.name, gone: metaGone(p) })
       for (const vr of await ctx.db.query("variants").collect()) variants.push({ _id: vr._id, productId: vr.productId, sku: vr.sku, label: variantLabel(vr), price: vr.price, purchasePrice: vr.purchasePrice, active: vr.active })
+      const rows = await stockRows(ctx, locationId) // read once, used for both the sums and the warehouse badges
+      stock = await stockByVariant(ctx, locationId, rows)
+      srows = rows
     }
-    const srows = await stockRows(ctx, locationId) // read once, used for both the sums and the warehouse badges
-    const stock = await stockByVariant(ctx, locationId, srows)
     // which warehouses hold this product (any stock in any bucket), with their available count
     const locName = new Map((await ctx.db.query("locations").collect()).map((l) => [l._id as string, l.name]))
     const whOf = new Map<string, { name: string; available: number }[]>()

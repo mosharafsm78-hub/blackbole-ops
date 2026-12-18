@@ -5520,5 +5520,12 @@
     "args": {
       "mode": "backfill"
     }
+  },
+  {
+    "id": "2026-12-19-inventory-summary-v2",
+    "fn": "invMetaJobs:start",
+    "args": {
+      "mode": "backfill"
+    }
   }
 ]

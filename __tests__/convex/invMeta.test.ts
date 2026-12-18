@@ -111,6 +111,22 @@ describe("Inventory page summary", () => {
     // stock moves
     await as.mutation(api.catalog.adjustStock, { variantId: v["BB-H-41"]._id, locationId, bucket: "available", change: -6, note: "test" })
     await expectSame(s)
+    // a second warehouse, damaged pairs, a shortage, and fake pairs from a stock count
+    const loc2 = await t.run((ctx) => ctx.db.insert("locations", { name: "Dhaka Warehouse", isDefault: false, active: true }))
+    await as.mutation(api.catalog.receiveStock, { locationId: loc2, updateCost: false, items: [{ variantId: v["BB-H-41"]._id, qty: 4, unitCost: 550 }, { variantId: v["BB-C-40"]._id, qty: 2, unitCost: 900 }] })
+    await as.mutation(api.catalog.adjustStock, { variantId: v["BB-C-40"]._id, locationId: loc2, bucket: "damaged", change: 1, note: "torn" })
+    await as.mutation(api.catalog.adjustStock, { variantId: v["BB-C2-40"]._id, locationId, bucket: "available", change: -5, note: "lost" })
+    const h44 = (await t.run((ctx) => ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", "BB-H-44")).unique()))!
+    await as.mutation(api.stockCheck.addTestStock, { items: [{ variantId: h44._id, locationId, qty: 3 }] })
+    await expectSame(s)
+    for (const args of [{ locationId: loc2 }, { locationId: loc2, only: "low" as const }, { only: "short" as const }]) {
+      await setReady(t, false); const slow = await as.query(api.catalog.inventory, args)
+      await setReady(t, true); expect(await as.query(api.catalog.inventory, args)).toEqual(slow)
+    }
+    const page = (await as.query(api.catalog.inventory, {}))!
+    expect(page.rows.find((r) => r.sku === "BB-H-41")!.wh.map((w) => w.name).sort()).toEqual(["Dhaka Warehouse", (await t.run((ctx) => ctx.db.get(locationId)))!.name].sort())
+    expect(page.totals.shortage).toBeGreaterThan(0)
+    expect(page.rows.find((r) => r.sku === "BB-H-44")!.fake).toBe(3)
     // delete a size and a whole product
     await as.mutation(api.stockCheck.deleteSize, { variantId: v["BB-O-43"]._id })
     const cityId = v["BB-C-40"].productId as import("../../convex/_generated/dataModel").Id<"products">
@@ -126,9 +142,13 @@ describe("Inventory page summary", () => {
     const s = await setup()
     await backfill(s.t)
     await s.t.run((ctx) => ctx.db.patch(s.v["BB-H-41"]._id, { price: 999 })) // bypasses triggers
-    expect(await backfill(s.t, "check")).toBe(1)
+    await s.t.run(async (ctx) => { // and a stock row of another product
+      const row = (await ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", s.v["BB-O-42"]._id)).collect())[0]
+      await ctx.db.patch(row._id, { available: row.available + 7 })
+    })
+    expect(await backfill(s.t, "check")).toBe(2)
     const check = await s.t.run((ctx) => ctx.db.query("cache").withIndex("by_key", (q) => q.eq("key", INV_META_CHECK)).unique())
-    expect(check!.value.fixed).toBe(1)
+    expect(check!.value.fixed).toBe(2)
     await expectSame(s)
   })
 
