@@ -4,7 +4,8 @@
 // server-side (the playbook's signal rule) lets the ads optimise toward orders that will actually ship.
 // Needs Settings → Meta ads: the pixel ID and the same token (the pixel must belong to the ad account's business).
 import { v } from "convex/values"
-import { internalAction, internalMutation, internalQuery } from "./_generated/server"
+import { internalAction, internalQuery } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { getSetting } from "./lib"
 

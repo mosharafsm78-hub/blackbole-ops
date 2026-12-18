@@ -1,7 +1,8 @@
 // One-time repair: Shopify's price is the true selling price. Lists every size whose Ops price differs from
 // Shopify (matched by SKU), then copies the Shopify price into Ops. Shopify is never changed here.
 import { v, ConvexError } from "convex/values"
-import { action, internalQuery, internalMutation } from "./_generated/server"
+import { action, internalQuery } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { shopifyGql } from "./shopifyStock"
 import { normSku } from "./website"

@@ -5513,5 +5513,12 @@
     "id": "2026-12-13-undo-receipt-fake-swap",
     "fn": "stockCheck:undoReceiptFakeSwap",
     "args": {}
+  },
+  {
+    "id": "2026-12-19-inventory-summary",
+    "fn": "invMetaJobs:start",
+    "args": {
+      "mode": "backfill"
+    }
   }
 ]

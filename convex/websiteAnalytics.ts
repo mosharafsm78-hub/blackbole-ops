@@ -8,7 +8,8 @@
 //  - Abandoned checkouts come from `checkouts` (by_status + shopUpdatedAt range), never a full table read.
 // Only what Ops has is shown: website visits/sessions are tracked by Meta, not stored here.
 import { v } from "convex/values"
-import { action, internalMutation, internalQuery } from "./_generated/server"
+import { action, internalQuery } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import type { QueryCtx } from "./_generated/server"
 import { internal } from "./_generated/api"
 import type { Doc } from "./_generated/dataModel"

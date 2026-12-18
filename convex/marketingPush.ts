@@ -2,7 +2,8 @@
 // 30-minute sync. Changes are collected for a few seconds (an order touches several sizes at once) and sent as one call,
 // signed with the same feed key Marketing OS reads Ops with. Marketing OS then fetches just those products.
 
-import { internalAction, internalMutation, type MutationCtx } from "./_generated/server"
+import { internalAction, type MutationCtx } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import type { Id } from "./_generated/dataModel"
 import { getSetting, setSetting } from "./lib"

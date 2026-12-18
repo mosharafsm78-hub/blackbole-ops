@@ -1,5 +1,6 @@
 import { v, ConvexError } from "convex/values"
-import { internalMutation, query } from "./_generated/server"
+import { query } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { mutation } from "./functions"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
@@ -8,6 +9,9 @@ import { COMMITTED_STATUSES } from "./rules"
 import { marketingChanged } from "./marketingPush"
 import { applyTestStock, fakeOf } from "./stockCheck"
 import { moveOne } from "./outlets"
+import { variantLabel } from "./variantLabel"
+import { INV_META_READY, metaGone, type InvMetaVariant } from "./invMeta"
+export { variantLabel }
 
 const variantInput = v.object({
   id: v.optional(v.id("variants")),
@@ -257,12 +261,6 @@ export const productSizes = query({
 })
 
 /** Variant name with every option (e.g. "Khaki Green / 39"): some products keep only the size in the title and the color in the website options. */
-export function variantLabel(vr: Pick<Doc<"variants">, "title" | "web">): string {
-  const opts = Object.values((vr.web?.options ?? {}) as Record<string, string>).map((x) => String(x ?? "").trim()).filter(Boolean)
-  const t = vr.title.trim()
-  const missing = opts.filter((o) => !t.toLowerCase().split(/\s*\/\s*/).includes(o.toLowerCase()))
-  return missing.length ? [...missing, t].join(" / ") : t
-}
 
 export const searchVariants = query({
   args: { q: v.string(), locationId: v.optional(v.id("locations")) },
@@ -328,9 +326,24 @@ export const inventory = query({
   handler: async (ctx, { locationId, q, only, limit }) => {
     const s = await currentStaff(ctx)
     if (!s) return null
-    const products = await ctx.db.query("products").collect()
-    const pmap = new Map(products.map((p) => [p._id as string, p]))
-    const variants = await ctx.db.query("variants").collect()
+    // Products and sizes: from the small summary rows (convex/invMeta.ts) once they're filled, otherwise straight from
+    // the tables. Both give exactly the same list; the summary skips the big website data (~4 s on every rebuild).
+    const variants: { _id: Id<"variants">; productId: Id<"products">; sku: string; label: string; price: number; purchasePrice: number; active: boolean }[] = []
+    const pmap = new Map<string, { name: string; gone: boolean }>()
+    const ready = await ctx.db.query("cache").withIndex("by_key", (q) => q.eq("key", INV_META_READY)).unique()
+    if (ready) {
+      const metas = await ctx.db.query("invMeta").collect()
+      const all: (InvMetaVariant & { productId: Id<"products"> })[] = []
+      for (const m of metas) {
+        pmap.set(m.productId, { name: m.name, gone: m.gone })
+        for (const x of m.v) all.push({ ...x, productId: m.productId })
+      }
+      all.sort((a, b) => a.ct - b.ct) // table order, so equal names keep the same order as before
+      for (const x of all) variants.push({ _id: x.id, productId: x.productId, sku: x.sku, label: x.label, price: x.price, purchasePrice: x.cost, active: x.active })
+    } else {
+      for (const p of await ctx.db.query("products").collect()) pmap.set(p._id, { name: p.name, gone: metaGone(p) })
+      for (const vr of await ctx.db.query("variants").collect()) variants.push({ _id: vr._id, productId: vr.productId, sku: vr.sku, label: variantLabel(vr), price: vr.price, purchasePrice: vr.purchasePrice, active: vr.active })
+    }
     const srows = await stockRows(ctx, locationId) // read once, used for both the sums and the warehouse badges
     const stock = await stockByVariant(ctx, locationId, srows)
     // which warehouses hold this product (any stock in any bucket), with their available count
@@ -346,7 +359,7 @@ export const inventory = query({
     // any more — unless some stock is still sitting on them, which must never be hidden.
     const retired = (vr: (typeof variants)[number]) => {
       const p = pmap.get(vr.productId)
-      return !vr.active || /-DELETED$/i.test(vr.sku) || !p || !!p.deletedAt || p.active === false
+      return !vr.active || /-DELETED$/i.test(vr.sku) || !p || p.gone
     }
     let costValue = 0
     const rows = variants.filter((vr) => {
@@ -359,7 +372,7 @@ export const inventory = query({
       costValue += Math.max(0, st.available * vr.purchasePrice)
       return {
         wh: (whOf.get(vr._id) ?? []).sort((a, b) => byText.compare(a.name, b.name)),
-        _id: vr._id, sku: vr.sku, title: variantLabel(vr), productName: p?.name ?? "", ...st,
+        _id: vr._id, sku: vr.sku, title: vr.label, productName: p?.name ?? "", ...st,
         stockValue: st.available * vr.price,
       }
     })

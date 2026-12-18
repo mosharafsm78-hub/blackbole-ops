@@ -3,7 +3,8 @@
  *  2. A signed-in manager runs `run` from Ops: it builds each product (BlackBole name, price, colours, sizes, pictures),
  *     creates it on Shopify as a China pre-order (booking Tk 200, full price crossed out) and adds it to Ops with fake pairs. */
 import { v, ConvexError } from "convex/values"
-import { action, httpAction, internalMutation, internalQuery, query } from "./_generated/server"
+import { action, httpAction, internalQuery, query } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { shopifyGql } from "./shopifyStock"
 import { requirePerm } from "./lib"

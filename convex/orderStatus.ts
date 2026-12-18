@@ -3,7 +3,8 @@
 // No key needed, but: the mobile number must match the order, every miss gets the same "not found",
 // only safe fields are returned, and each IP gets a few tries per minute.
 import { v } from "convex/values"
-import { httpAction, internalMutation, internalQuery } from "./_generated/server"
+import { httpAction, internalQuery } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import type { Doc } from "./_generated/dataModel"
 import { STATUS_LABEL } from "./rules"

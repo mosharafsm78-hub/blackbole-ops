@@ -1,6 +1,7 @@
 // Website visitor behaviour: the theme script (assets/bb26-track.js) sends anonymous per-visit numbers here.
 import { v } from "convex/values"
-import { httpAction, internalMutation, query } from "./_generated/server"
+import { httpAction, query } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { currentStaff } from "./lib"
 import { hasPerm } from "./rules"

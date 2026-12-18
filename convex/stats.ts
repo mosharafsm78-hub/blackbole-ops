@@ -2,7 +2,8 @@
 // Every change to an order adds/removes its numbers on the scoreboard row of the day the order was made,
 // so the dashboard reads a few small rows instead of thousands of orders.
 import { v } from "convex/values"
-import { internalMutation, internalQuery } from "./_generated/server"
+import { internalQuery } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import type { Doc } from "./_generated/dataModel"
 import type { GenericDatabaseWriter, GenericDatabaseReader } from "convex/server"
 import type { DataModel } from "./_generated/dataModel"

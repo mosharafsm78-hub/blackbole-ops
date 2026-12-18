@@ -1,7 +1,8 @@
 // Newsletter sign-ups from the website (footer "Join Now"). The website posts each sign-up to
 // POST /website/subscribe (X-Feed-Key = MARKETING_FEED_KEY); staff see them under Website → Subscribers.
 import { v, ConvexError } from "convex/values"
-import { httpAction, internalMutation, query, type MutationCtx } from "./_generated/server"
+import { httpAction, query, type MutationCtx } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { mutation } from "./functions"
 import { currentStaff } from "./lib"

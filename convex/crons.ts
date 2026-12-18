@@ -5,6 +5,8 @@ const crons = cronJobs()
 
 // Pathao: statuses and payments every 10 minutes; every Payment Due order re-checked every 30 minutes (paused 11 pm–8 am; Shopify orders arrive 24/7 by webhook)
 // Pathao webhook now gives instant status updates (16 Nov 2026); polling is only a safety net — kept light for the single-CPU server.
+// Inventory page summary (convex/invMeta.ts): hourly rebuild from the real tables, as a safety net for the triggers
+crons.interval("inventory summary check", { hours: 1 }, internal.invMetaJobs.start, { mode: "check" })
 crons.interval("pathao status sync", { minutes: 30 }, internal.pathao.cronTick, { job: "status" })
 crons.interval("pathao money sync", { minutes: 60 }, internal.pathao.cronTick, { job: "money" })
 crons.interval("pathao payment due check", { minutes: 30 }, internal.pathao.cronTick, { job: "due" })

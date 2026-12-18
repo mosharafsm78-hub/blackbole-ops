@@ -784,6 +784,15 @@ export default defineSchema({
     aiLog: v.array(v.object({ at: v.number(), text: v.string() })),
   }).index("by_key", ["key"]).index("by_status", ["status", "lastSeen"]),
 
+  // Inventory page summary: one small row per product (name, on/off, and per size SKU, label, prices, on/off),
+  // kept in step with products and variants by triggers. See convex/invMeta.ts.
+  invMeta: defineTable({
+    productId: v.id("products"),
+    name: v.string(),
+    gone: v.boolean(),
+    v: v.array(v.object({ id: v.id("variants"), ct: v.number(), sku: v.string(), label: v.string(), price: v.number(), cost: v.number(), active: v.boolean() })),
+  }).index("by_product", ["productId"]),
+
   cache: defineTable({ key: v.string(), at: v.number(), value: v.any(), refreshingAt: v.optional(v.number()) }).index("by_key", ["key"]),
 
   // Shopify checkouts — the ones never finished are "abandoned carts" the team calls to win back

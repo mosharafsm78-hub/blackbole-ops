@@ -3,7 +3,8 @@
 // 6 hours this reads the last 14 days of Shopify orders and fills in the campaign on any Ops order still missing one,
 // so Marketing OS can tell which ads bring orders. Best-effort: does nothing if the Shopify API isn't set up.
 import { v } from "convex/values"
-import { internalAction, internalMutation } from "./_generated/server"
+import { internalAction } from "./_generated/server"
+import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { shopifyGql } from "./shopifyStock"
 import { campaignFromOrder } from "./shopify"

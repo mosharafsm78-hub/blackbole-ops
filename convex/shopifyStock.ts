@@ -4,7 +4,8 @@
 // Uses a Dev Dashboard app (client credentials grant): client ID + secret → 24h token, cached.
 import { v, ConvexError } from "convex/values"
 // plain builders on purpose: functions.ts imports markDirty from here (no circular import), and nothing here writes orders/stock
-import { internalAction, internalQuery, query, action, internalMutation, mutation } from "./_generated/server"
+import { internalAction, internalQuery, query, action } from "./_generated/server"
+import { internalMutation, mutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import type { Id } from "./_generated/dataModel"
 import { currentStaff, getSetting, requirePerm, setSetting } from "./lib"
