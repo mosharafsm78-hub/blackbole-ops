@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
-import { useMutation, useQuery } from "convex/react"
+import { useConvex, useMutation, useQuery } from "convex/react"
 import { ChevronDown, ChevronRight, Plus, Trash2, Upload } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/convex/_generated/api"
@@ -34,7 +34,11 @@ const blank = (): ProductForm => ({ name: "", category: "", description: "", ima
 
 function ProductsPage() {
   const can = useCan()
-  const products = useQuery(api.catalog.listProducts)
+  // Light list (one row per product). Sizes load when a row is opened or edited, so the page no longer
+  // downloads every product's website data on open.
+  const products = useQuery(api.catalog.productsPage)
+  const convex = useConvex()
+  const [loadingEdit, setLoadingEdit] = useState<string | null>(null)
   const [q, setQ] = useState("")
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<ProductForm | null>(null)
@@ -44,11 +48,11 @@ function ProductsPage() {
     const t = q.trim().toLowerCase()
     if (!products) return []
     if (!t) return products
-    return products.filter((p) => p.name.toLowerCase().includes(t) || p.variants.some((v) => v.sku.toLowerCase().includes(t)) || (p.category ?? "").toLowerCase().includes(t))
+    return products.filter((p) => p.name.toLowerCase().includes(t) || p.skus.some((sku) => sku.toLowerCase().includes(t)) || (p.category ?? "").toLowerCase().includes(t))
   }, [products, q])
 
   if (products === undefined || products === null) return <Loading />
-  const variantCount = products.reduce((s, p) => s + p.variants.length, 0)
+  const variantCount = products.reduce((s, p) => s + p.variantCount, 0)
 
   return (
     <div>
@@ -77,8 +81,7 @@ function ProductsPage() {
             <tbody className="divide-y">
               {filtered.map((p) => {
                 const isOpen = open.has(p._id)
-                const prices = p.variants.map((v) => v.price)
-                const stock = p.variants.reduce((s, v) => s + v.stock.available, 0)
+                const stock = p.available
                 return (
                   <FragmentRows key={p._id}>
                     <tr className="hover:bg-muted/30">
@@ -94,29 +97,26 @@ function ProductsPage() {
                         </div>
                       </td>
                       <td className="p-3 text-muted-foreground">{p.category || "—"}</td>
-                      <td className="p-3 tabular-nums">{p.variants.length}</td>
-                      <td className="p-3 text-right tabular-nums">{prices.length ? (Math.min(...prices) === Math.max(...prices) ? taka(prices[0]) : `${taka(Math.min(...prices))}–${taka(Math.max(...prices))}`) : "—"}</td>
+                      <td className="p-3 tabular-nums">{p.variantCount}</td>
+                      <td className="p-3 text-right tabular-nums">{p.priceMin !== null && p.priceMax !== null ? (p.priceMin === p.priceMax ? taka(p.priceMin) : `${taka(p.priceMin)}–${taka(p.priceMax)}`) : "—"}</td>
                       <td className={`p-3 text-right tabular-nums ${stock <= 0 ? "text-tone-red" : ""}`}>{stock}</td>
-                      <td className="p-3">{p.active ? <Pill tone="green">Active</Pill> : <Pill tone="gray">Inactive</Pill>}{(p.preOrder || p.variants.some((v) => isPreOrderSku(v.sku))) && <Pill tone="pink" className="ml-1">Pre-order · {p.preOrderFrom === "bangladesh" ? "BD" : "China"}</Pill>}</td>
+                      <td className="p-3">{p.active ? <Pill tone="green">Active</Pill> : <Pill tone="gray">Inactive</Pill>}{(p.preOrder || p.skus.some((sku) => isPreOrderSku(sku))) && <Pill tone="pink" className="ml-1">Pre-order · {p.preOrderFrom === "bangladesh" ? "BD" : "China"}</Pill>}</td>
                       <td className="p-3 text-right">
                         {can("products.manage") && (
-                          <Button variant="ghost" size="sm" onClick={() => setEditing({
-                            id: p._id, name: p.name, category: p.category ?? "", description: p.description ?? "", imageUrl: p.imageUrl ?? "", active: p.active, preOrder: !!p.preOrder, preOrderFrom: p.preOrderFrom ?? "china", waVideoUrl: (p as any).waVideoUrl ?? "", waVideos: { ...((p as any).waVideos ?? {}) },
-                            variants: p.variants.map((v) => ({ id: v._id, sku: v.sku, title: v.title, weightKg: v.weightKg, price: v.price, purchasePrice: v.purchasePrice, active: v.active })),
-                          })}>Edit</Button>
+                          <Button variant="ghost" size="sm" disabled={loadingEdit === p._id} onClick={async () => {
+                            setLoadingEdit(p._id)
+                            try {
+                              const vs = (await convex.query(api.catalog.productVariants, { productId: p._id })) ?? []
+                              setEditing({
+                                id: p._id, name: p.name, category: p.category ?? "", description: p.description ?? "", imageUrl: p.imageUrl ?? "", active: p.active, preOrder: !!p.preOrder, preOrderFrom: p.preOrderFrom ?? "china", waVideoUrl: p.waVideoUrl ?? "", waVideos: { ...(p.waVideos ?? {}) },
+                                variants: vs.map((v) => ({ id: v._id, sku: v.sku, title: v.title, weightKg: v.weightKg, price: v.price, purchasePrice: v.purchasePrice, active: v.active })),
+                              })
+                            } catch (e) { toast.error(errMsg(e)) } finally { setLoadingEdit(null) }
+                          }}>{loadingEdit === p._id ? "Opening…" : "Edit"}</Button>
                         )}
                       </td>
                     </tr>
-                    {isOpen && p.variants.map((v) => (
-                      <tr key={v._id} className="bg-muted/20 text-xs">
-                        <td /><td className="p-2 pl-14">{v.title} <span className="text-muted-foreground">· {v.sku}</span>{!v.active && <span className="ml-2 text-muted-foreground">(inactive)</span>}</td>
-                        <td className="p-2 text-muted-foreground">{v.weightKg} kg</td>
-                        <td className="p-2 text-muted-foreground">Cost {taka(v.purchasePrice)}</td>
-                        <td className="p-2 text-right tabular-nums">{taka(v.price)}</td>
-                        <td className="p-2 text-right tabular-nums">{v.stock.available}</td>
-                        <td colSpan={2} className="p-2 text-muted-foreground">Processing {v.stock.processing} · Transit {v.stock.inTransit}</td>
-                      </tr>
-                    ))}
+                    {isOpen && <VariantRows productId={p._id} />}
                   </FragmentRows>
                 )
               })}
@@ -127,6 +127,26 @@ function ProductsPage() {
       {editing && <ProductDialog initial={editing} onClose={() => setEditing(null)} />}
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
     </div>
+  )
+}
+
+/** The sizes of one product, loaded only when its row is opened. */
+function VariantRows({ productId }: { productId: Id<"products"> }) {
+  const variants = useQuery(api.catalog.productVariants, { productId })
+  if (variants === undefined) return <tr className="bg-muted/20 text-xs"><td /><td colSpan={7} className="p-2 pl-14 text-muted-foreground">Loading sizes…</td></tr>
+  return (
+    <>
+      {(variants ?? []).map((v) => (
+        <tr key={v._id} className="bg-muted/20 text-xs">
+                        <td /><td className="p-2 pl-14">{v.title} <span className="text-muted-foreground">· {v.sku}</span>{!v.active && <span className="ml-2 text-muted-foreground">(inactive)</span>}</td>
+                        <td className="p-2 text-muted-foreground">{v.weightKg} kg</td>
+                        <td className="p-2 text-muted-foreground">Cost {taka(v.purchasePrice)}</td>
+                        <td className="p-2 text-right tabular-nums">{taka(v.price)}</td>
+                        <td className="p-2 text-right tabular-nums">{v.stock.available}</td>
+                        <td colSpan={2} className="p-2 text-muted-foreground">Processing {v.stock.processing} · Transit {v.stock.inTransit}</td>
+                      </tr>
+      ))}
+    </>
   )
 }
 

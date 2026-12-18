@@ -23,10 +23,14 @@ const variantInput = v.object({
 type StockSum = { available: number; processing: number; inTransit: number; returning: number; damaged: number; fake: number }
 const emptySum = (): StockSum => ({ available: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0, fake: 0 })
 
-async function stockByVariant(ctx: any, locationId?: Id<"locations">) {
-  const rows: Doc<"stock">[] = locationId
+async function stockRows(ctx: any, locationId?: Id<"locations">): Promise<Doc<"stock">[]> {
+  return locationId
     ? await ctx.db.query("stock").withIndex("by_location", (q: any) => q.eq("locationId", locationId)).collect()
     : await ctx.db.query("stock").collect()
+}
+
+async function stockByVariant(ctx: any, locationId?: Id<"locations">, preloaded?: Doc<"stock">[]) {
+  const rows: Doc<"stock">[] = preloaded ?? (await stockRows(ctx, locationId))
   const map = new Map<string, StockSum>()
   for (const r of rows) {
     const s = map.get(r.variantId) ?? emptySum()
@@ -58,6 +62,57 @@ export const listProducts = query({
     return products
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((p) => ({ ...p, variants: (byProduct.get(p._id) ?? []).sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })) }))
+  },
+})
+
+/** Products page, light version (Dec 2026): one row per product with only what the list shows. The full
+ *  listProducts sent every product's website data too (about 6.8 MB on every open). Sizes now load when a row is
+ *  opened or edited (productVariants). Same numbers as before: SKU count, price range and stock across all places. */
+export const productsPage = query({
+  args: {},
+  handler: async (ctx) => {
+    const s = await currentStaff(ctx)
+    if (!s) return null
+    const products = await ctx.db.query("products").collect()
+    const variants = await ctx.db.query("variants").collect()
+    const stock = await stockByVariant(ctx)
+    const agg = new Map<string, { n: number; skus: string[]; min: number; max: number; available: number }>()
+    for (const vr of variants) {
+      const a = agg.get(vr.productId) ?? { n: 0, skus: [], min: Infinity, max: -Infinity, available: 0 }
+      a.n++
+      a.skus.push(vr.sku)
+      a.min = Math.min(a.min, vr.price)
+      a.max = Math.max(a.max, vr.price)
+      a.available += stock.get(vr._id)?.available ?? 0
+      agg.set(vr.productId, a)
+    }
+    return products
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((p) => {
+        const a = agg.get(p._id)
+        return {
+          _id: p._id, name: p.name, category: p.category, description: p.description, imageUrl: p.imageUrl, active: p.active,
+          preOrder: p.preOrder, preOrderFrom: p.preOrderFrom, waVideoUrl: p.waVideoUrl, waVideos: p.waVideos,
+          variantCount: a?.n ?? 0, skus: a?.skus ?? [], priceMin: a ? a.min : null, priceMax: a ? a.max : null, available: a?.available ?? 0,
+        }
+      })
+  },
+})
+
+/** The sizes of one product with live stock (all places), for the Products page's open row and Edit form. */
+export const productVariants = query({
+  args: { productId: v.id("products") },
+  handler: async (ctx, { productId }) => {
+    const s = await currentStaff(ctx)
+    if (!s) return null
+    const variants = await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", productId)).collect()
+    const out: { _id: Id<"variants">; sku: string; title: string; attrs?: string; weightKg: number; price: number; purchasePrice: number; active: boolean; stock: StockSum }[] = []
+    for (const vr of variants) {
+      const rows = await ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", vr._id)).collect()
+      const st = (await stockByVariant(ctx, undefined, rows)).get(vr._id) ?? emptySum()
+      out.push({ _id: vr._id, sku: vr.sku, title: vr.title, attrs: vr.attrs, weightKg: vr.weightKg, price: vr.price, purchasePrice: vr.purchasePrice, active: vr.active, stock: st })
+    }
+    return out.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }))
   },
 })
 
@@ -256,20 +311,27 @@ export const searchVariants = query({
 })
 
 export const inventory = query({
-  args: { locationId: v.optional(v.id("locations")) },
-  handler: async (ctx, { locationId }) => {
+  // q / only / limit (Dec 2026): the page used to download all ~5,300 sizes (2.3 MB) on every open and filter in the
+  // browser. Search and the Low/Shortage filters now run here and only the rows on screen are sent. Without them
+  // every row comes back, as before. Totals always cover every row, whatever is filtered.
+  args: {
+    locationId: v.optional(v.id("locations")),
+    q: v.optional(v.string()),
+    only: v.optional(v.union(v.literal("all"), v.literal("low"), v.literal("short"))),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, { locationId, q, only, limit }) => {
     const s = await currentStaff(ctx)
     if (!s) return null
     const products = await ctx.db.query("products").collect()
     const pmap = new Map(products.map((p) => [p._id as string, p]))
     const variants = await ctx.db.query("variants").collect()
-    const stock = await stockByVariant(ctx, locationId)
+    const srows = await stockRows(ctx, locationId) // read once, used for both the sums and the warehouse badges
+    const stock = await stockByVariant(ctx, locationId, srows)
     // which warehouses hold this product (any stock in any bucket), with their available count
     const locName = new Map((await ctx.db.query("locations").collect()).map((l) => [l._id as string, l.name]))
     const whOf = new Map<string, { name: string; available: number }[]>()
-    for (const r of (locationId
-      ? await ctx.db.query("stock").withIndex("by_location", (q) => q.eq("locationId", locationId)).collect()
-      : await ctx.db.query("stock").collect())) {
+    for (const r of srows) {
       if (!r.available && !r.processing && !r.inTransit && !r.returning && !r.damaged) continue
       const list = whOf.get(r.variantId) ?? []
       list.push({ name: locName.get(r.locationId) ?? "Warehouse", available: r.available })
@@ -281,6 +343,7 @@ export const inventory = query({
       const p = pmap.get(vr.productId)
       return !vr.active || /-DELETED$/i.test(vr.sku) || !p || !!p.deletedAt || p.active === false
     }
+    let costValue = 0
     const rows = variants.filter((vr) => {
       if (!retired(vr)) return true
       const st = stock.get(vr._id) ?? emptySum()
@@ -288,15 +351,16 @@ export const inventory = query({
     }).map((vr) => {
       const st = stock.get(vr._id) ?? emptySum()
       const p = pmap.get(vr.productId)
+      costValue += Math.max(0, st.available * vr.purchasePrice)
       return {
         wh: (whOf.get(vr._id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
-        _id: vr._id, sku: vr.sku, title: variantLabel(vr), productName: p?.name ?? "", imageUrl: ((vr.web?.image as string | undefined) || vr.imageUrl || p?.imageUrl) as string | undefined,
-        price: vr.price, purchasePrice: vr.purchasePrice, ...st,
-        stockValue: st.available * vr.price, costValue: st.available * vr.purchasePrice,
+        _id: vr._id, sku: vr.sku, title: variantLabel(vr), productName: p?.name ?? "", ...st,
+        stockValue: st.available * vr.price,
       }
     })
     const totals = rows.reduce(
       (t, r) => ({
+        ...t,
         available: t.available + Math.max(0, r.available),
         shortage: t.shortage + (r.available < 0 ? -r.available : 0),
         processing: t.processing + r.processing,
@@ -304,11 +368,15 @@ export const inventory = query({
         returning: t.returning + r.returning,
         damaged: t.damaged + r.damaged,
         stockValue: t.stockValue + Math.max(0, r.stockValue),
-        costValue: t.costValue + Math.max(0, r.costValue),
       }),
-      { available: 0, shortage: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0, stockValue: 0, costValue: 0 },
+      { available: 0, shortage: 0, processing: 0, inTransit: 0, returning: 0, damaged: 0, stockValue: 0, costValue },
     )
-    return { rows: rows.sort((a, b) => a.productName.localeCompare(b.productName) || a.title.localeCompare(b.title, undefined, { numeric: true })), totals }
+    rows.sort((a, b) => a.productName.localeCompare(b.productName) || a.title.localeCompare(b.title, undefined, { numeric: true }))
+    const t = (q ?? "").trim().toLowerCase()
+    const filtered = rows
+      .filter((r) => !t || r.sku.toLowerCase().includes(t) || `${r.productName} ${r.title}`.toLowerCase().includes(t))
+      .filter((r) => !only || only === "all" || (only === "low" ? r.available >= 0 && r.available <= 2 : r.available < 0))
+    return { rows: limit === undefined ? filtered : filtered.slice(0, Math.max(0, Math.floor(limit))), count: filtered.length, totals }
   },
 })
 
@@ -406,12 +474,9 @@ export const stockLogs = query({
         ? await ctx.db.query("stockLogs").withIndex("by_location", (q) => q.eq("locationId", locationId)).order("desc").take(200)
         : await ctx.db.query("stockLogs").withIndex("by_at").order("desc").take(200)
     const locs = await ctx.db.query("locations").collect()
-    return await Promise.all(
-      rows.map(async (r) => {
-        const vr = await ctx.db.get(r.variantId)
-        return { ...r, sku: vr?.sku ?? "", locationName: locs.find((l) => l._id === r.locationId)?.name ?? "" }
-      }),
-    )
+    const skuOf = new Map<string, string>() // many movements share a size: read each size once
+    for (const r of rows) if (!skuOf.has(r.variantId)) skuOf.set(r.variantId, (await ctx.db.get(r.variantId))?.sku ?? "")
+    return rows.map((r) => ({ ...r, sku: skuOf.get(r.variantId) ?? "", locationName: locs.find((l) => l._id === r.locationId)?.name ?? "" }))
   },
 })
 

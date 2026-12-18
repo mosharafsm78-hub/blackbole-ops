@@ -19,11 +19,14 @@ import { themeHttp as websiteTheme } from "./themes"
 import { reviewsHttp as websiteReviews } from "./reviews"
 import { resultHttp as autoCallResult } from "./autoCalls"
 import { webhook as whatsappVerifyWebhook } from "./whatsappVerify"
+import { healthHttp } from "./health"
 
 const http = httpRouter()
 
 auth.addHttpRoutes(http)
 
+// Server health for the push-week watch (token-protected, no business data)
+http.route({ path: "/health", method: "GET", handler: healthHttp })
 http.route({ path: "/shopify/orders", method: "POST", handler: shopifyWebhook })
 http.route({ path: "/pathao/webhook", method: "POST", handler: pathaoWebhook })
 http.route({ path: "/auto-call/result", method: "POST", handler: autoCallResult })
