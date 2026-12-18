@@ -57,6 +57,11 @@ describe("profit page", () => {
     expect(r.fixed.period).toBe(300000)
     expect(r.totals.netProfit).toBeCloseTo(r.totals.finishedProfit - 300000, 1)
     expect(r.products[0].name).toBe("Veyron Loafer")
+    // the product's profit splits into delivered, returns and cancels, so the page can say why it loses money
+    const vp = r.products[0]
+    expect(vp.returnLoss).toBe(Math.round(ret.profit))
+    expect(vp.cancelLoss).toBe(Math.round(-r.outcomes.cancelled.meta))
+    expect(Math.abs(vp.deliveredProfit + vp.returnLoss + vp.cancelLoss - vp.profit)).toBeLessThanOrEqual(2)
 
     // a day with ads but no orders keeps its spend as "no order"
     await t.mutation(internal.profit.saveSpend, { days: ["2026-11-11"], info: {}, rows: [{ day: "2026-11-11", accountId: "1", campaignId: "111", campaignName: "Veyron sale", spend: 200 }] })

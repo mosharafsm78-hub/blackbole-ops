@@ -212,6 +212,7 @@ function Report({ d }: { d: any }) {
       </div>
 
       {pend && pend.orders > 0 && <InProgress p={pend} />}
+      <LosingMoney rows={d.products} />
       <Products rows={d.products} />
       <Orders rows={d.orders} total={d.ordersTotal} />
     </>
@@ -276,6 +277,54 @@ function Line({ label, sub, n, total, big }: { label: string; sub?: string; n: n
   )
 }
 const Row = ({ k, v }: { k: string; v: React.ReactNode }) => <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{k}</dt><dd>{v}</dd></div>
+
+// ---------- losing money ----------
+/** The one thing that costs this product the most money in these days, in plain words. */
+function whyLosing(p: any): { text: string; n: number } {
+  const parcels = p.delivered + p.returned
+  const beforeMeta = (p.deliveredProfit ?? 0) + (p.deliveredMeta ?? 0)
+  const parts: { text: string; n: number }[] = []
+  if ((p.deliveredProfit ?? 0) < 0) {
+    parts.push(p.delivered && beforeMeta < 0
+      ? { text: `Price is too low: each delivered pair loses ${taka(Math.round(-beforeMeta / p.delivered))} before any Meta`, n: p.deliveredProfit }
+      : { text: `High Meta: ${taka(Math.round(p.deliveredMeta / Math.max(1, p.delivered)))} per delivered pair, more than the ${taka(Math.round(beforeMeta / Math.max(1, p.delivered)))} a pair leaves`, n: p.deliveredProfit })
+  }
+  if ((p.returnLoss ?? 0) < 0) parts.push({ text: `High returns: ${p.returned} of ${parcels} parcels came back (${Math.round((p.returned / Math.max(1, parcels)) * 100)}%)`, n: p.returnLoss })
+  if ((p.cancelLoss ?? 0) < 0) parts.push({ text: `Cancels: ${p.cancelled} cancelled, Meta spent on them`, n: p.cancelLoss })
+  parts.sort((a, b) => a.n - b.n)
+  return parts[0] ?? { text: "", n: 0 }
+}
+
+function LosingMoney({ rows }: { rows: any[] }) {
+  const [all, setAll] = useState(false)
+  const losers = useMemo(() => rows.filter((p) => p.profit < 0).sort((a, b) => a.profit - b.profit), [rows])
+  if (!losers.length) return null
+  const shown = all ? losers : losers.slice(0, 8)
+  const lost = losers.reduce((t, p) => t + p.profit, 0)
+  return (
+    <section className="rounded-xl border bg-card">
+      <div className="border-b px-5 py-3">
+        <h2 className="text-sm font-semibold">Losing money</h2>
+        <p className="text-xs text-muted-foreground">{losers.length} products lost <Money n={-lost} /> on finished orders in these days. Biggest loss first, with what costs each one most.</p>
+      </div>
+      <div className="divide-y text-sm">
+        {shown.map((p) => {
+          const why = whyLosing(p)
+          return (
+            <div key={p.name} className="flex items-center justify-between gap-4 px-5 py-2">
+              <div className="min-w-0">
+                <div className="truncate" title={p.name}>{p.name}</div>
+                <div className="truncate text-[11px] text-muted-foreground">{why.text ? `${why.text}: ${taka(Math.round(-why.n))}` : ""} · {p.delivered} delivered, {p.returned} returned, {p.cancelled} cancelled</div>
+              </div>
+              <Money n={p.profit} sign className="shrink-0 font-semibold" />
+            </div>
+          )
+        })}
+      </div>
+      {losers.length > 8 && <button type="button" onClick={() => setAll(!all)} className="w-full border-t py-2 text-xs font-medium text-primary hover:bg-muted/30">{all ? "Show top 8" : `Show all ${losers.length}`}</button>}
+    </section>
+  )
+}
 
 // ---------- products ----------
 function Products({ rows }: { rows: any[] }) {
