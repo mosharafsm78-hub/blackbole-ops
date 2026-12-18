@@ -134,7 +134,7 @@ function Report({ d }: { d: any }) {
             <Line label="Profit before fixed costs" n={beforeFixed} total />
             {d.manager && d.fixed && (
               <>
-                <Line label="Fixed costs" sub={`salary, rent and other: ${taka(d.fixed.month)} a month, for these ${Math.round((d.to - d.from) / DAY)} days`} n={-d.fixed.period} />
+                <Line label="Fixed costs" sub={fixedSub(d)} n={-d.fixed.period} />
                 <Line label="Net profit" n={d.totals.netProfit} total big />
               </>
             )}
@@ -221,6 +221,22 @@ function Report({ d }: { d: any }) {
   )
 }
 
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+/** Where the fixed costs come from: the Accounts book for months recorded there, the Settings estimate for the rest. */
+function fixedSub(d: any) {
+  const months: string[] = []
+  for (let m = d.fromDay.slice(0, 7); m <= d.toDay.slice(0, 7);) {
+    months.push(m)
+    const [y, mo] = m.split("-").map(Number)
+    m = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`
+  }
+  const booked = months.filter((m) => d.fixed.booked?.[m] != null), est = months.filter((m) => d.fixed.booked?.[m] == null)
+  const names = (ms: string[]) => ms.length > 3 ? `${ms.length} months` : ms.map((m) => MON[Number(m.slice(5)) - 1]).join(", ")
+  if (!est.length) return "salary, rent and other, as recorded in the Accounts book"
+  const e = `${taka(d.fixed.month)} a month from Settings (estimate)`
+  return booked.length ? `Accounts book for ${names(booked)}; ${e} for ${names(est)}` : `salary, rent and other: ${e}, for these ${Math.round((d.to - d.from) / DAY)} days`
+}
+
 /** Money that really came in and went out in these days (cash), next to the profit, and what makes them differ. */
 function CashFlow({ d, beforeFixed }: { d: any; beforeFixed: number }) {
   const c = d.cash, b = c.bridge
@@ -239,7 +255,7 @@ function CashFlow({ d, beforeFixed }: { d: any; beforeFixed: number }) {
           <Line label="Paid to suppliers" sub={`${c.suppliers.payments} payments for stock`} n={-c.suppliers.paid} />
           <Line label="Meta, all of it" sub={`incl. orders still in progress and pre-orders${usd ? `; dollars at ৳${usd.rate} per $1` : ""}`} n={-c.meta} />
           <Line label="Packaging" sub={`${taka(d.packaging)} for every parcel sent (estimate)`} n={-c.packaging} />
-          {fixed > 0 && <Line label="Fixed costs" sub="salary, rent and other, from Settings (estimate)" n={-fixed} />}
+          {fixed > 0 && <Line label="Fixed costs" sub={fixedSub(d)} n={-fixed} />}
           <Line label="Net cash" n={net} total big />
         </div>
         <div className="mt-4 lg:mt-0">

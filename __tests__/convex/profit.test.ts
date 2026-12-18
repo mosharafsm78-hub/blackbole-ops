@@ -191,6 +191,20 @@ describe("profit page", () => {
     expect(r.totals.netProfit + b.stockNotSold + b.outletProfit + b.metaHeld + b.packOnTheWay + b.salesTiming).toBeCloseTo(c.net, 1)
   })
 
+  it("uses the fixed costs recorded in the Accounts book for a month that has them, not the Settings estimate", async () => {
+    const { t, as } = await setup()
+    await t.run(async (ctx) => {
+      const mk = (code: string, group: string) => ctx.db.insert("glAccounts", { code, name: code, type: "expense", group, active: true, createdAt: 0 })
+      const sal = await mk("6110", "People"), meta = await mk("6010", "Marketing"), cour = await mk("5020", "Cost of sales")
+      const j = await ctx.db.insert("journals", { no: 1, date: "2026-11-05", type: "payment", status: "posted", memo: "x", lines: [], total: 0, createdBy: "x", createdAt: 0 })
+      for (const [a, n] of [[sal, 25000000], [meta, 9900000], [cour, 500000]] as const) await ctx.db.insert("glLines", { journalId: j, accountId: a, date: "2026-11-05", debit: n, credit: 0 })
+    })
+    const from = Date.parse("2026-11-01T00:00:00+06:00"), to = Date.parse("2026-11-30T23:59:59+06:00")
+    const r = await as.action(api.profit.report, { from, to })
+    expect(r.fixed.booked["2026-11"]).toBe(250000) // salary only: Meta and cost of sales are counted elsewhere
+    expect(r.fixed.period).toBe(250000)
+  })
+
   it("treats a product marked pre-order as not arrived, even with no order in the Pre-Order tab", async () => {
     const { t, as, order } = await setup()
     const p = (await t.run((ctx) => ctx.db.query("products").collect()))[0]

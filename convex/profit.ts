@@ -164,7 +164,21 @@ export const refData = internalQuery({
     const preList = variants.filter((x) => preProducts.has(x.productId as string) || isPreOrderSku(x.sku)).map((x) => x._id as string)
     const costs = { salary: 0, rent: 0, other: 0, ...DEFAULT_COSTS, ...((await getSetting<MonthlyCosts>(ctx, "monthlyCosts")) ?? {}) }
     const sync = await getSetting<any>(ctx, "metaSpendSync")
-    return { spend, costList, preList, costs, sync }
+    // Fixed costs actually recorded in the Accounts book, by month: every posted expense except cost of sales
+    // (product, Pathao, packaging: this page counts those itself) and Meta (read from Meta itself).
+    const accs = new Map((await ctx.db.query("glAccounts").collect()).map((a) => [a._id as string, a]))
+    const booked: Record<string, number> = {}
+    for (let m = fromDay.slice(0, 7); m <= toDay.slice(0, 7); m = nextMonth(m)) {
+      const lines = await ctx.db.query("glLines").withIndex("by_date", (q) => q.gte("date", `${m}-01`).lte("date", `${m}-31`)).collect()
+      let n = 0
+      for (const l of lines) {
+        const a = accs.get(l.accountId as string)
+        if (!a || a.type !== "expense" || a.group === "Cost of sales" || a.code === "6010") continue
+        n += l.debit - l.credit
+      }
+      if (n > 0) booked[m] = n / 100 // poisha -> taka
+    }
+    return { spend, costList, preList, costs, sync, booked }
   },
 })
 
@@ -191,6 +205,8 @@ export const cashData = internalQuery({
     }
   },
 })
+
+const nextMonth = (m: string) => { const [y, mo] = m.split("-").map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}` }
 
 export const viewer = internalQuery({
   args: {},
@@ -377,7 +393,9 @@ export async function buildProfit(ctx: any, from: number, to: number) {
   let fixed = 0
   for (let t = Date.parse(`${fromDay}T00:00:00Z`); t <= Date.parse(`${toDay}T00:00:00Z`); t += DAY) {
     const d = new Date(t)
-    fixed += fixedMonth / new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()
+    // a month whose costs are recorded in the Accounts book uses what was recorded; others the Settings estimate
+    const m = d.toISOString().slice(0, 7)
+    fixed += (ref.booked?.[m] ?? fixedMonth) / new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()
   }
   const finishedProfit = outcomes.delivered.profit + outcomes.returned.profit + outcomes.cancelled.profit
   const r2 = (n: number) => Math.round(n * 100) / 100
@@ -475,7 +493,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
       unlinkedCampaigns: [...unlinked.entries()].map(([id, u]) => ({ id, name: u.name, spend: r2(u.spend) })).sort((a, b) => b.spend - a.spend).slice(0, 15),
     },
     outcomes, packaging, pending, cash,
-    fixed: { month: fixedMonth, period: Math.round(fixed) },
+    fixed: { month: fixedMonth, period: Math.round(fixed), booked: ref.booked ?? {} },
     totals: {
       orders: rows.length, finishedProfit: r2(finishedProfit),
       netProfit: r2(finishedProfit - metaUnlinked - fixed),
