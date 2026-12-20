@@ -570,6 +570,18 @@ export const missionLines = internalQuery({
     return out
   },
 })
+/** Meta's own daily spend for the campaigns that brought mission orders (whole campaigns, from the metaSpend table). */
+export const campaignSpend = internalQuery({
+  args: { fromDay: v.string(), toDay: v.string() },
+  handler: async (ctx, { fromDay, toDay }) => {
+    const out: { day: string; campaignId: string; campaignName: string; spend: number }[] = []
+    for (let t = Date.parse(`${fromDay}T00:00:00Z`); t <= Date.parse(`${toDay}T00:00:00Z`); t += 86400000) {
+      const d = new Date(t).toISOString().slice(0, 10)
+      for (const r of await ctx.db.query("metaSpend").withIndex("by_day", (q) => q.eq("day", d)).collect()) out.push({ day: r.day, campaignId: r.campaignId, campaignName: r.campaignName, spend: r.spend })
+    }
+    return out
+  },
+})
 export const cfgInternal = internalQuery({ args: {}, handler: async (ctx) => await missionCfg(ctx) })
 export const profitViewer = internalQuery({
   args: {},
@@ -671,7 +683,23 @@ export const profit = action({
       const ordered: Record<string, typeof zero> = {}
       for (const pid of cfg.productIds) ordered[pid] = products[pid] ?? { ...zero }
       if (products.other) ordered.other = products.other
-      return { ...sumMission(report, ids), products: ordered, metaSpend: missionMeta(report, ids, lines), builtAt: Date.now() }
+      const meta: any = missionMeta(report, ids, lines)
+      // whole spend of each campaign that brought a mission order, day by day as Meta reports it
+      const names = new Set((report.orders as any[]).filter((r) => ids.has(r.id) && r.campaign).map((r) => r.campaign as string))
+      const spend: { day: string; campaignId: string; campaignName: string; spend: number }[] = await ctx.runQuery(internal.mission.campaignSpend, { fromDay: bdDay(from), toDay: bdDay(to) })
+      const camp = new Map<string, { name: string; spend: number; days: Record<string, number> }>()
+      for (const r of spend) {
+        if (!names.has(r.campaignName)) continue
+        const c = camp.get(r.campaignId) ?? { name: r.campaignName, spend: 0, days: {} }
+        c.spend += r.spend; c.days[r.day] = (c.days[r.day] ?? 0) + r.spend
+        camp.set(r.campaignId, c)
+      }
+      meta.campaignTotals = [...camp.values()].map((c) => ({
+        name: c.name, spend: Math.round(c.spend * 100) / 100,
+        orders: meta.campaigns.find((x: any) => x.name === c.name)?.orders ?? 0,
+        days: Object.entries(c.days).map(([day, x]) => ({ day, spend: Math.round(x * 100) / 100 })).sort((a, b) => b.day.localeCompare(a.day)),
+      })).sort((a, b) => b.spend - a.spend)
+      return { ...sumMission(report, ids), products: ordered, metaSpend: meta, builtAt: Date.now() }
     })
   },
 })

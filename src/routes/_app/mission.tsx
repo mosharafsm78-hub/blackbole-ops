@@ -285,6 +285,15 @@ function MetaSpend({ m, products, names }: { m: any; products: Record<string, an
         <MiniTable title="By product" head={["Product", "Orders", "Meta", "Per order"]} rows={Object.entries(products).map(([id, x]: [string, any]) => [nm(id), x.orders, taka(x.metaAll), x.orders ? taka(x.metaAll / x.orders) : "—"])} />
         <MiniTable title="By campaign" head={["Campaign", "Orders", "Meta"]} rows={(m.campaigns as any[]).map((c) => [c.name, c.orders || "—", taka(c.meta)])} />
       </div>
+      {(m.campaignTotals ?? []).length > 0 && (
+        <div className="mt-3">
+          <MiniTable
+            title="Whole spend of the campaigns that brought mission orders (as Meta reports it)"
+            head={["Campaign", "Spend", "Mission orders", "Per order", "By day"]}
+            rows={(m.campaignTotals as any[]).map((c) => [c.name, taka(c.spend), c.orders, c.orders ? taka(c.spend / c.orders) : "—", c.days.map((d: any) => `${dayName(d.day)} ${taka(d.spend)}`).join(" · ")])}
+          />
+        </div>
+      )}
       <p className="mt-2 text-xs text-muted-foreground">
         Real spend Ops read from Meta{m.syncedAt ? ` at ${dateTime(m.syncedAt)}` : ""}, shared between orders the same way as the Profit page.
         {assumed.length ? ` ${assumed.map((a) => `${a.name} bills in ${a.currency}, turned into taka at ৳${a.rate} (set in Settings → Meta Ads)`).join("; ")}.` : ""}
