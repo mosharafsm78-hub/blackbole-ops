@@ -26,6 +26,10 @@ export const Route = createFileRoute("/_app/mission")({
 const bdToday = () => new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10)
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" })
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—")
+const hourName = (h: number) => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "AM" : "PM"}`
+function Fact({ k, v }: { k: string; v: React.ReactNode }) {
+  return <div><span className="text-muted-foreground">{k}: </span><span className="font-medium tabular-nums">{v}</span></div>
+}
 
 function Mission() {
   const conf = useQuery(api.mission.config)
@@ -124,25 +128,43 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
         </p>
       </section>
 
-      {canProfit && <Profit />}
+      {canProfit && <Profit names={Object.fromEntries(data.stock.map((x) => [x.productId, x.product]))} />}
 
       <section>
-        <h2 className="mb-2 text-sm font-semibold">Stock at the mission warehouse</h2>
-        <div className="grid gap-3 lg:grid-cols-2">
+        <h2 className="mb-2 text-sm font-semibold">By product</h2>
+        <div className="grid gap-3 xl:grid-cols-2">
           {data.stock.map((s) => {
             const real = s.sizes.reduce((x, z) => x + z.real, 0)
+            const a = s.all, td = s.today
             return (
-              <div key={s.product} className="rounded-lg border bg-card p-3">
+              <div key={s.productId} className="rounded-lg border bg-card p-3">
                 <div className="mb-2 flex items-baseline justify-between gap-2">
                   <div className="font-medium">{s.product.replace(/^BlackBole\s+/i, "")}</div>
-                  <div className="text-xs text-muted-foreground">{taka(s.price)} · {real} real pairs</div>
+                  <div className="text-xs text-muted-foreground">{taka(s.price)} · {real} real pairs in stock</div>
+                </div>
+                <div className="mb-2 grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-4">
+                  <Fact k="Today" v={`${td.orders} orders · ${td.pairs} pairs`} />
+                  <Fact k="Confirmed today" v={`${td.confirmed} · ${td.cancelled} cancelled`} />
+                  <Fact k="Packed / sent" v={`${a.packed} / ${a.shipped}`} />
+                  <Fact k="Waiting / to pack" v={`${a.waiting} / ${a.toPack}`} />
+                  <Fact k="All orders" v={`${a.orders} · ${a.pairs} pairs`} />
+                  <Fact k="Delivered" v={`${a.delivered} · ${a.returned} returned`} />
+                  <Fact k="Cancelled" v={`${a.cancelled}`} />
+                  <Fact k="Cash collected" v={taka(a.codCollected)} />
                 </div>
                 <table className="w-full text-sm tabular-nums">
-                  <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1 font-medium">Size</th><th className="py-1 font-medium text-right">Real</th><th className="py-1 font-medium text-right">Fake</th><th className="py-1 font-medium text-right">Reserved</th></tr></thead>
+                  <thead className="text-left text-xs text-muted-foreground">
+                    <tr>{["Size", "Ordered", "Open", "Delivered", "Returned", "Cancelled", "Real stock", "Fake", "Reserved"].map((h, i) => <th key={h} className={cn("py-1 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
+                  </thead>
                   <tbody className="divide-y">
                     {s.sizes.map((z) => (
                       <tr key={z.sku}>
                         <td className="py-1">{z.label}</td>
+                        <td className="py-1 text-right">{z.ordered || "—"}</td>
+                        <td className="py-1 text-right">{z.open || "—"}</td>
+                        <td className="py-1 text-right">{z.delivered || "—"}</td>
+                        <td className="py-1 text-right">{z.returned || "—"}</td>
+                        <td className="py-1 text-right">{z.cancelled || "—"}</td>
                         <td className={cn("py-1 text-right font-medium", z.real <= 0 && "text-tone-red")}>{z.real}</td>
                         <td className="py-1 text-right text-muted-foreground">{z.fake || "—"}</td>
                         <td className="py-1 text-right text-muted-foreground">{z.reserved || "—"}</td>
@@ -156,12 +178,44 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
         </div>
       </section>
 
+      <div className="grid gap-3 lg:grid-cols-2">
+        <section className="rounded-lg border bg-card p-3">
+          <h2 className="mb-2 text-sm font-semibold">Today hour by hour</h2>
+          {data.hours.length === 0 ? <p className="text-sm text-muted-foreground">No mission orders yet today.</p> : (
+            <table className="w-full text-sm tabular-nums">
+              <thead className="text-left text-xs text-muted-foreground"><tr>{["Hour", "Orders", "Confirmed", "In 5 min", "Cancelled"].map((h, i) => <th key={h} className={cn("py-1 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr></thead>
+              <tbody className="divide-y">
+                {data.hours.map((h) => (
+                  <tr key={h.hour}>
+                    <td className="py-1">{hourName(h.hour)}</td>
+                    <td className="py-1 text-right font-medium">{h.orders}</td>
+                    <td className="py-1 text-right">{h.confirmed}</td>
+                    <td className={cn("py-1 text-right", h.hour >= 10 && h.within5 < h.orders && "text-tone-red")}>{h.within5}</td>
+                    <td className="py-1 text-right">{h.cancelled}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+        <section className="rounded-lg border bg-card p-3">
+          <h2 className="mb-2 text-sm font-semibold">Why orders were cancelled</h2>
+          {data.reasons.length === 0 ? <p className="text-sm text-muted-foreground">No cancelled mission orders.</p> : (
+            <table className="w-full text-sm tabular-nums">
+              <tbody className="divide-y">
+                {data.reasons.map((r) => <tr key={r.reason}><td className="py-1">{r.reason}</td><td className="py-1 text-right font-medium">{r.n}</td></tr>)}
+              </tbody>
+            </table>
+          )}
+        </section>
+      </div>
+
       <section>
         <h2 className="mb-2 text-sm font-semibold">Day by day</h2>
         <div className="overflow-x-auto rounded-lg border bg-card">
           <table className="w-full text-sm tabular-nums">
             <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
-              <tr>{["Day", "Orders", "Pairs", "Confirmed", "Cancelled", "Waiting", "Sent", "Delivered", "Returned", "Value"].map((h, i) => <th key={h} className={cn("p-2 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
+              <tr>{["Day", "Orders", "Pairs", "Confirmed", "Cancelled", "Waiting", "Packed", "Sent", "Delivered", "Returned", "Value"].map((h, i) => <th key={h} className={cn("p-2 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
               {data.days.map((d) => (
@@ -172,6 +226,7 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
                   <td className="p-2 text-right">{d.confirmed}</td>
                   <td className="p-2 text-right">{d.cancelled}</td>
                   <td className="p-2 text-right">{d.waiting}</td>
+                  <td className="p-2 text-right">{d.packed}</td>
                   <td className="p-2 text-right">{d.shipped}</td>
                   <td className="p-2 text-right">{d.delivered}</td>
                   <td className="p-2 text-right">{d.returned}</td>
@@ -186,7 +241,7 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
   )
 }
 
-function Profit() {
+function Profit({ names }: { names: Record<string, string> }) {
   const run = useAction(api.mission.profit)
   const [p, setP] = useState<any>(undefined)
   const [busy, setBusy] = useState(false)
@@ -211,6 +266,30 @@ function Profit() {
             {p.costMissing ? ` ${p.costMissing} delivered ${p.costMissing === 1 ? "order has" : "orders have"} no product cost in Ops, so profit there is too high.` : ""}
             {" "}Worked out {dateTime(p.builtAt)}.
           </p>
+          {p.products && Object.keys(p.products).length > 0 && (
+            <div className="mt-2 overflow-x-auto rounded-lg border bg-card">
+              <table className="w-full text-sm tabular-nums">
+                <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+                  <tr>{["Product", "Delivered", "Returned", "Sales", "Products", "Pathao", "Boxes", "Meta", "Profit"].map((h, i) => <th key={h} className={cn("p-2 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
+                </thead>
+                <tbody className="divide-y">
+                  {Object.entries(p.products as Record<string, any>).map(([id, x]) => (
+                    <tr key={id}>
+                      <td className="p-2">{id === "other" ? "Other products in mixed orders" : (names[id] ?? "Removed product").replace(/^BlackBole\s+/i, "")}</td>
+                      <td className="p-2 text-right">{x.delivered}</td>
+                      <td className="p-2 text-right">{x.returned}</td>
+                      <td className="p-2 text-right">{taka(x.revenue)}</td>
+                      <td className="p-2 text-right">{taka(x.productCost)}</td>
+                      <td className="p-2 text-right">{taka(x.pathao)}</td>
+                      <td className="p-2 text-right">{taka(x.packaging)}</td>
+                      <td className="p-2 text-right">{taka(x.meta)}</td>
+                      <td className={cn("p-2 text-right font-medium", x.profit < 0 ? "text-tone-red" : "text-tone-green")}>{taka(x.profit)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </>
       )}
     </section>

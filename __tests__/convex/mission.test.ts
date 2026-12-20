@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import schema from "../../convex/schema"
 import { api, internal } from "../../convex/_generated/api"
 import type { Id } from "../../convex/_generated/dataModel"
-import { sumMission } from "../../convex/mission"
+import { byProduct, sumMission } from "../../convex/mission"
 
 /** Operation Delta Force: mission orders ship from Dhaka on the mission's own Pathao account; nothing else changes. */
 const makeT = () => convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
@@ -76,7 +76,15 @@ describe("Operation Delta Force", () => {
     expect(ov.totals.orders).toBe(3)
     expect(ov.totals.pairs).toBe(5)
     expect(ov.now.waiting).toBe(3)
-    expect(ov.stock[0].sizes[0]).toMatchObject({ sku: "BB-SN-ZFKM-OLIVE-41" })
+    expect(ov.stock[0].sizes[0]).toMatchObject({ sku: "BB-SN-ZFKM-OLIVE-41", ordered: 4, open: 4 })
+    expect(ov.stock[0].all).toMatchObject({ orders: 3, pairs: 4, waiting: 3 })
+    expect(ov.stock[0].today.orders).toBe(3)
+    expect(ov.hours.reduce((t: number, h: any) => t + h.orders, 0)).toBe(3)
+    await as.mutation(api.orders.changeStatus, { ids: [c.orderId as Id<"orders">], to: "cancelled", reason: "Customer changed mind" } as any)
+    const ov2: any = await as.query(api.mission.overview, {})
+    expect(ov2.totals.cancelled).toBe(1)
+    expect(ov2.reasons).toEqual([{ reason: "Customer changed mind", n: 1 }])
+    expect(ov2.stock[0].sizes[0]).toMatchObject({ ordered: 4, open: 3, cancelled: 1 })
 
     // status sync and money sync know the mission account
     const rows = await t.mutation(internal.orders.shippedForSync, {})
@@ -110,5 +118,12 @@ describe("Operation Delta Force", () => {
     const s = sumMission(report, new Set(["a", "b", "c"]))
     expect(s).toMatchObject({ orders: 3, delivered: 1, returned: 1, inProgress: 1, profit: 366, meta: 600, revenue: 1670, perDelivered: 366 })
     expect(s.held).toMatchObject({ orders: 1, meta: 300, value: 1670 })
+    const bp = byProduct(report, [
+      { id: "a", lines: [{ p: "olive", value: 1000 }, { p: "blue", value: 1000 }] },
+      { id: "b", lines: [{ p: "olive", value: 1580 }] },
+      { id: "c", lines: [{ p: "blue", value: 1680 }] },
+    ])
+    expect(bp.olive).toMatchObject({ delivered: 1, returned: 1, profit: Math.round(773 / 2 - 407), meta: 450 })
+    expect(bp.blue).toMatchObject({ delivered: 1, returned: 0, profit: Math.round(773 / 2), heldMeta: 300 })
   })
 })

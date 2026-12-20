@@ -245,7 +245,7 @@ const RETURNED = new Set(["pending_returned", "returned", "damaged"])
 const WAITING = new Set(["pending", "on_hold"])
 const TO_PACK = new Set(["approved", "processing"])
 
-type DayRow = { day: string; orders: number; pairs: number; value: number; confirmed: number; cancelled: number; waiting: number; shipped: number; delivered: number; returned: number }
+type DayRow = { day: string; orders: number; pairs: number; value: number; confirmed: number; cancelled: number; waiting: number; packed: number; shipped: number; delivered: number; returned: number }
 
 /** Everything on the mission page except profit. Live: re-runs whenever a mission order changes. */
 export const overview = query({
@@ -262,7 +262,7 @@ export const overview = query({
       .filter((o) => !o.deletedAt)
 
     const days = new Map<string, DayRow>()
-    const day = (d: string) => { let r = days.get(d); if (!r) { r = { day: d, orders: 0, pairs: 0, value: 0, confirmed: 0, cancelled: 0, waiting: 0, shipped: 0, delivered: 0, returned: 0 }; days.set(d, r) } return r }
+    const day = (d: string) => { let r = days.get(d); if (!r) { r = { day: d, orders: 0, pairs: 0, value: 0, confirmed: 0, cancelled: 0, waiting: 0, packed: 0, shipped: 0, delivered: 0, returned: 0 }; days.set(d, r) } return r }
     const pairsOf = (o: Doc<"orders">) => o.items.reduce((t, i) => t + i.qty, 0)
     let waitingNow = 0, toPack = 0, packed = 0, inTransit = 0, delivered = 0, returned = 0, cancelled = 0, bookFailed = 0, preOrder = 0
     let shippedToday = 0, codCollected = 0, payout = 0, pathaoFee = 0, deliveredValue = 0, paidParcels = 0
@@ -271,13 +271,63 @@ export const overview = query({
     const overdue: { id: Id<"orders">; invoice: string; customer: string; waitingMin: number }[] = []
     const handledAt = (o: Doc<"orders">) => o.approvedAt ?? (o.status === "cancelled" ? o.statusChangedAt : undefined)
 
+    // per product, per size (pairs), cancel reasons, today hour by hour
+    const prodOfVar = new Map<string, string>()
+    for (const pid of cfg.productIds) for (const vr of await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", pid as Id<"products">)).collect()) prodOfVar.set(vr._id as string, pid)
+    type Cnt = { orders: number; pairs: number; value: number; confirmed: number; waiting: number; cancelled: number; toPack: number; packed: number; shipped: number; inTransit: number; delivered: number; returned: number; codCollected: number }
+    const cnt = (): Cnt => ({ orders: 0, pairs: 0, value: 0, confirmed: 0, waiting: 0, cancelled: 0, toPack: 0, packed: 0, shipped: 0, inTransit: 0, delivered: 0, returned: 0, codCollected: 0 })
+    const perProd = new Map<string, Cnt & { today: Cnt; sizes: Map<string, { ordered: number; open: number; delivered: number; returned: number; cancelled: number }> }>()
+    const reasons = new Map<string, number>()
+    const hours = Array.from({ length: 24 }, (_, h) => ({ hour: h, orders: 0, confirmed: 0, within5: 0, cancelled: 0 }))
+    const addTo = (c: Cnt, o: Doc<"orders">, pairs: number, value: number) => {
+      c.orders++; c.pairs += pairs; c.value += value
+      if (o.approvedAt) c.confirmed++
+      if (WAITING.has(o.status)) c.waiting++
+      if (o.status === "cancelled") c.cancelled++
+      if (TO_PACK.has(o.status)) c.toPack++
+      if (o.status === "ready_to_ship") c.packed++
+      if (o.shippedAt || o.consignmentId) c.shipped++
+      if (o.status === "in_transit") c.inTransit++
+      if (DELIVERED.has(o.status)) { c.delivered++; c.codCollected += o.total ? Math.round((o.courierCollected ?? 0) * (value / o.total)) : 0 }
+      if (RETURNED.has(o.status)) c.returned++
+    }
+
     for (const o of orders) {
+      const isToday = bdDay(o.createdAt) === today
+      const lines = new Map<string, { pairs: number; value: number }>()
+      for (const i of o.items) {
+        const pid = i.variantId ? prodOfVar.get(i.variantId as string) : undefined
+        if (!pid) continue
+        const l = lines.get(pid) ?? { pairs: 0, value: 0 }
+        l.pairs += i.qty; l.value += i.price * i.qty - i.discount
+        lines.set(pid, l)
+        let pp = perProd.get(pid)
+        if (!pp) { pp = { ...cnt(), today: cnt(), sizes: new Map() }; perProd.set(pid, pp) }
+        const sz = pp.sizes.get(i.variantId as string) ?? { ordered: 0, open: 0, delivered: 0, returned: 0, cancelled: 0 }
+        sz.ordered += i.qty
+        if (DELIVERED.has(o.status)) sz.delivered += i.qty
+        else if (RETURNED.has(o.status)) sz.returned += i.qty
+        else if (o.status === "cancelled") sz.cancelled += i.qty
+        else sz.open += i.qty
+        pp.sizes.set(i.variantId as string, sz)
+      }
+      for (const [pid, l] of lines) { const pp = perProd.get(pid)!; addTo(pp, o, l.pairs, l.value); if (isToday) addTo(pp.today, o, l.pairs, l.value) }
+      if (o.status === "cancelled") { const k = o.reason?.trim() || "No reason given"; reasons.set(k, (reasons.get(k) ?? 0) + 1) }
+      if (isToday) {
+        const hr = hours[bdHour(o.createdAt)]
+        hr.orders++
+        if (o.approvedAt) hr.confirmed++
+        if (o.status === "cancelled") hr.cancelled++
+        const h = handledAt(o)
+        if (h && h - o.createdAt <= 5 * MIN) hr.within5++
+      }
       const d = day(bdDay(o.createdAt))
       d.orders++; d.pairs += pairsOf(o); d.value += o.total
       if (o.approvedAt) d.confirmed++
       if (o.status === "cancelled") { d.cancelled++; cancelled++ }
       if (WAITING.has(o.status)) { d.waiting++; waitingNow++ }
       if (o.shippedAt || o.consignmentId) d.shipped++
+      if (o.status === "ready_to_ship") d.packed++
       if (DELIVERED.has(o.status)) {
         d.delivered++; delivered++; deliveredValue += o.total
         codCollected += o.courierCollected ?? 0
@@ -310,21 +360,25 @@ export const overview = query({
     const t = days.get(today) ?? day(today)
 
     // stock of the mission's products at the mission warehouse
-    const stock: { product: string; price: number; sizes: { label: string; sku: string; available: number; fake: number; real: number; reserved: number }[] }[] = []
+    const stock: { productId: string; product: string; price: number; sizes: { label: string; sku: string; available: number; fake: number; real: number; reserved: number; ordered: number; open: number; delivered: number; returned: number; cancelled: number }[]; all: Cnt; today: Cnt }[] = []
     for (const pid of cfg.productIds) {
       const pr = await ctx.db.get(pid as Id<"products">)
       if (!pr) continue
       const vars = (await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", pr._id)).collect()).filter((x) => x.active)
-      const sizes: { label: string; sku: string; available: number; fake: number; real: number; reserved: number }[] = []
+      const sizes: (typeof stock)[number]["sizes"] = []
+      const pp = perProd.get(pid)
       let price = 0
       for (const vr of vars) {
         price = Math.max(price, vr.price)
         const st = cfg.locationId ? await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", vr._id).eq("locationId", cfg.locationId as Id<"locations">)).unique() : null
         const available = st?.available ?? 0, fake = Math.max(0, Math.min(st?.virtual ?? 0, available))
-        sizes.push({ label: variantLabel(vr), sku: vr.sku, available, fake, real: available - fake, reserved: st?.processing ?? 0 })
+        const sz = pp?.sizes.get(vr._id as string) ?? { ordered: 0, open: 0, delivered: 0, returned: 0, cancelled: 0 }
+        sizes.push({ label: variantLabel(vr), sku: vr.sku, available, fake, real: available - fake, reserved: st?.processing ?? 0, ...sz })
       }
       sizes.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
-      stock.push({ product: pr.name, price: Math.round(price), sizes })
+      const { sizes: _s, today: tdy, ...all } = pp ?? { ...cnt(), today: cnt(), sizes: null }
+      void _s
+      stock.push({ productId: pid, product: pr.name, price: Math.round(price), sizes, all, today: tdy })
     }
 
     // the mission Pathao account's own invoices (payouts)
@@ -359,6 +413,8 @@ export const overview = query({
       account: acct,
       days: [...days.values()].sort((a, b) => b.day.localeCompare(a.day)),
       stock,
+      reasons: [...reasons.entries()].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n),
+      hours: hours.filter((h) => h.orders > 0),
     }
   },
 })
@@ -368,6 +424,20 @@ export const missionIds = internalQuery({
   args: { from: v.number() },
   handler: async (ctx, { from }) =>
     (await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION).gte("createdAt", from)).collect()).map((o) => o._id as string),
+})
+/** Each mission order's lines: product and value (to split an order's profit between its products). */
+export const missionLines = internalQuery({
+  args: { from: v.number() },
+  handler: async (ctx, { from }) => {
+    const cfg = await missionCfg(ctx)
+    const pOf = new Map<string, string>()
+    for (const pid of cfg?.productIds ?? []) for (const vr of await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", pid as Id<"products">)).collect()) pOf.set(vr._id as string, pid)
+    const out: { id: string; lines: { p: string; value: number }[] }[] = []
+    for (const o of await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION).gte("createdAt", from)).collect()) {
+      out.push({ id: o._id as string, lines: o.items.map((i) => ({ p: (i.variantId && pOf.get(i.variantId as string)) || "other", value: i.price * i.qty - i.discount })) })
+    }
+    return out
+  },
 })
 export const cfgInternal = internalQuery({ args: {}, handler: async (ctx) => await missionCfg(ctx) })
 export const profitViewer = internalQuery({
@@ -394,6 +464,28 @@ export function sumMission(report: any, ids: Set<string>) {
   }
 }
 
+/** Profit split by product: each finished order's money shared between its products by value (as the Profit page does). */
+export function byProduct(report: any, lines: { id: string; lines: { p: string; value: number }[] }[]) {
+  const rowOf = new Map((report.orders as any[]).map((r) => [r.id, r]))
+  const out: Record<string, { delivered: number; returned: number; cancelled: number; revenue: number; productCost: number; pathao: number; packaging: number; meta: number; profit: number; heldMeta: number }> = {}
+  for (const o of lines) {
+    const r = rowOf.get(o.id)
+    if (!r) continue
+    const total = o.lines.reduce((t, l) => t + l.value, 0) || 1
+    const seen = new Set<string>()
+    for (const l of o.lines) {
+      const share = l.value / total
+      const x = (out[l.p] ??= { delivered: 0, returned: 0, cancelled: 0, revenue: 0, productCost: 0, pathao: 0, packaging: 0, meta: 0, profit: 0, heldMeta: 0 })
+      if (r.outcome === "open") { x.heldMeta += r.meta * share; continue }
+      if (!seen.has(l.p)) { seen.add(l.p); if (r.outcome in x) (x as any)[r.outcome]++ }
+      x.revenue += r.revenue * share; x.productCost += r.cogs * share; x.pathao += r.courier * share; x.packaging += r.packaging * share
+      x.meta += r.meta * share; x.profit += (r.profit ?? 0) * share
+    }
+  }
+  for (const k of Object.keys(out)) for (const f of ["revenue", "productCost", "pathao", "packaging", "meta", "profit", "heldMeta"] as const) out[k][f] = Math.round(out[k][f])
+  return out
+}
+
 export const profit = action({
   args: {},
   handler: async (ctx): Promise<any> => {
@@ -404,8 +496,9 @@ export const profit = action({
     const to = cfg.endDay ? Math.min(Date.now(), dayStart(cfg.endDay) + 86400000 - 1) : Date.now()
     return await cached(ctx, `mission:profit:${cfg.startDay}:${cfg.endDay ?? ""}`, 3 * MIN, async () => {
       const ids = new Set<string>(await ctx.runQuery(internal.mission.missionIds, { from }))
+      const lines = await ctx.runQuery(internal.mission.missionLines, { from })
       const report = await buildProfit(ctx, from, to, { allRows: true })
-      return { ...sumMission(report, ids), builtAt: Date.now() }
+      return { ...sumMission(report, ids), products: byProduct(report, lines), builtAt: Date.now() }
     })
   },
 })
