@@ -468,7 +468,9 @@ export default defineSchema({
     courierCollected: v.optional(v.number()), // cash Pathao collected from the customer
     courierPayout: v.optional(v.number()), // what Pathao paid us for this parcel (collected - fees)
     courierLinkedBy: v.optional(v.string()), // how we found the Pathao parcel: order no / manual
+    mission: v.optional(v.string()), // sales mission this order belongs to (e.g. "delta" = Operation Delta Force), see convex/mission.ts
   })
+    .index("by_mission", ["mission", "createdAt"])
     .index("by_status", ["status", "createdAt"])
     .index("by_exchange", ["isExchange", "createdAt"])
     .index("by_status_changed", ["status", "statusChangedAt"])
@@ -524,6 +526,7 @@ export default defineSchema({
     useOwnCredentials: v.optional(v.boolean()),
     credentials: v.optional(v.any()), // per-partner Pathao login (server-only)
     isExchange: v.optional(v.boolean()),
+    missionOnly: v.optional(v.boolean()), // used only for a sales mission's orders (never picked as a warehouse's default)
     active: v.boolean(),
     deletedAt: v.optional(v.number()),
     createdAt: v.number(),
@@ -898,6 +901,7 @@ export default defineSchema({
     parcels: v.number(),
     matched: v.number(),
     syncedAt: v.number(),
+    partnerId: v.optional(v.id("deliveryPartners")), // set when the invoice came from a delivery partner's own Pathao account
   }).index("by_invoice", ["invoiceId"]).index("by_created", ["createdAt"]),
 
   // Pathao parcel tracking (timeline + costs), cached per order

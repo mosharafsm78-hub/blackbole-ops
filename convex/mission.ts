@@ -1,0 +1,411 @@
+// Operation Delta Force — a sales mission (the Fly-Knit sneaker winter push).
+//
+//  • Mission orders: any order that has one of the mission's products, created on/after the mission's start day.
+//    They are tagged `mission: "delta"` when created (and by "Re-check orders" on the page), so the page reads
+//    only them.
+//  • Shipping: an order made only of mission products ships from the mission warehouse (Dhaka) and is booked on
+//    the mission's own Pathao account (a delivery partner marked "mission only", with its own Pathao login).
+//    Until that account has its login and pickup store saved, such orders keep the warehouse's usual Pathao.
+//    Exchange parcels, pickups and mixed orders (mission + other products) are never re-routed.
+//  • Numbers on the page are read live from the orders, so they always match the order list.
+//  • Profit uses the Profit page's own calculation (real Meta spend from Ops, Pathao invoices, product cost),
+//    and only finished orders count; orders still in progress are shown apart.
+import { v, ConvexError } from "convex/values"
+import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server"
+import { mutation } from "./functions"
+import { internal } from "./_generated/api"
+import type { Doc, Id } from "./_generated/dataModel"
+import { currentStaff, getSetting, nextCounter, requirePerm, setSetting } from "./lib"
+import { hasPerm } from "./rules"
+import { variantLabel } from "./variantLabel"
+import { buildProfit } from "./profit"
+import { cached } from "./dashboard"
+
+export const MISSION = "delta"
+const KEY = "mission:delta"
+const BD = 6 * 3600000
+const MIN = 60000
+export const bdDay = (t: number) => new Date(t + BD).toISOString().slice(0, 10)
+export const dayStart = (day: string) => Date.parse(`${day}T00:00:00+06:00`)
+const bdHour = (t: number) => new Date(t + BD).getUTCHours()
+
+export type MissionCfg = {
+  name: string
+  active: boolean
+  productIds: string[]
+  locationId?: string
+  partnerId?: string
+  startDay: string // YYYY-MM-DD, Bangladesh
+  endDay?: string
+}
+
+export async function missionCfg(ctx: QueryCtx): Promise<MissionCfg | null> {
+  return (await getSetting<MissionCfg>(ctx, KEY)) ?? null
+}
+
+/** The mission's Pathao partner, only when it can really book (active, own login saved, pickup store chosen). */
+export async function readyPartner(ctx: QueryCtx, cfg: MissionCfg | null) {
+  if (!cfg?.partnerId) return null
+  const p = await ctx.db.get(cfg.partnerId as Id<"deliveryPartners">)
+  if (!p || p.deletedAt || !p.active || p.provider !== "pathao" || !p.pathaoStoreId) return null
+  if (!p.useOwnCredentials || !p.credentials) return null
+  return p
+}
+
+/** Is this order a mission order, and should it be routed (only mission products in it)? */
+export async function missionMatch(ctx: QueryCtx, items: { variantId?: Id<"variants"> }[], at = Date.now()) {
+  const cfg = await missionCfg(ctx)
+  if (!cfg?.active || !cfg.productIds.length || at < dayStart(cfg.startDay)) return null
+  if (cfg.endDay && at >= dayStart(cfg.endDay) + 86400000) return null
+  const ids = new Set(cfg.productIds)
+  let any = false, all = items.length > 0
+  for (const i of items) {
+    const vr = i.variantId ? await ctx.db.get(i.variantId) : null
+    const hit = !!vr && ids.has(vr.productId as string)
+    any ||= hit
+    all &&= hit
+  }
+  if (!any) return null
+  return { cfg, route: all }
+}
+
+// ---------------- setup ----------------
+const cfgArgs = {
+  name: v.optional(v.string()),
+  active: v.boolean(),
+  productIds: v.array(v.id("products")),
+  locationId: v.id("locations"),
+  startDay: v.string(),
+  endDay: v.optional(v.string()),
+}
+
+/** Re-tags the orders in the mission's period (after the product list or dates change). */
+async function retag(ctx: MutationCtx, cfg: MissionCfg) {
+  const from = dayStart(cfg.startDay)
+  const to = cfg.endDay ? dayStart(cfg.endDay) + 86400000 : Date.now() + 86400000
+  const ids = new Set(cfg.productIds)
+  let tagged = 0, cleared = 0
+  const rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", from).lt("createdAt", to)).collect()
+  const prodOf = new Map<string, string>()
+  for (const o of rows) {
+    let hit = false
+    if (cfg.active && !o.deletedAt) {
+      for (const i of o.items) {
+        if (!i.variantId) continue
+        let p = prodOf.get(i.variantId as string)
+        if (p === undefined) { p = ((await ctx.db.get(i.variantId))?.productId as string) ?? ""; prodOf.set(i.variantId as string, p) }
+        if (ids.has(p)) { hit = true; break }
+      }
+    }
+    if (hit && o.mission !== MISSION) { await ctx.db.patch(o._id, { mission: MISSION }); tagged++ }
+    if (!hit && o.mission === MISSION) { await ctx.db.patch(o._id, { mission: undefined }); cleared++ }
+  }
+  // orders tagged outside the period (dates moved): cleared too
+  for (const o of await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION)).collect()) {
+    if (o.createdAt < from || o.createdAt >= to) { await ctx.db.patch(o._id, { mission: undefined }); cleared++ }
+  }
+  return { tagged, cleared, checked: rows.length }
+}
+
+export const saveConfig = mutation({
+  args: cfgArgs,
+  handler: async (ctx, a) => {
+    await requirePerm(ctx, "settings.manage")
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(a.startDay)) throw new ConvexError("Start day looks wrong")
+    if (a.endDay && (!/^\d{4}-\d{2}-\d{2}$/.test(a.endDay) || a.endDay < a.startDay)) throw new ConvexError("End day looks wrong")
+    const loc = await ctx.db.get(a.locationId)
+    if (!loc || loc.isOutlet || loc.noCourier) throw new ConvexError("Pick a shipping warehouse")
+    const old = await missionCfg(ctx)
+    const cfg: MissionCfg = {
+      name: a.name?.trim() || old?.name || "Operation Delta Force",
+      active: a.active, productIds: a.productIds as string[], locationId: a.locationId, partnerId: old?.partnerId,
+      startDay: a.startDay, endDay: a.endDay || undefined,
+    }
+    // the mission's Pathao partner follows the mission warehouse
+    if (cfg.partnerId) {
+      const p = await ctx.db.get(cfg.partnerId as Id<"deliveryPartners">)
+      if (p && p.locationId !== a.locationId) await ctx.db.patch(p._id, { locationId: a.locationId })
+    }
+    await setSetting(ctx, KEY, cfg)
+    return await retag(ctx, cfg)
+  },
+})
+
+export const recheck = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await requirePerm(ctx, "settings.manage")
+    const cfg = await missionCfg(ctx)
+    if (!cfg) throw new ConvexError("Set up the mission first")
+    return await retag(ctx, cfg)
+  },
+})
+
+/** Creates the mission's own Pathao delivery partner (mission only, own login), once. The login is added on the page. */
+export const ensurePartner = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await requirePerm(ctx, "settings.manage")
+    const cfg = await missionCfg(ctx)
+    if (!cfg?.locationId) throw new ConvexError("Set up the mission first")
+    if (cfg.partnerId) {
+      const p = await ctx.db.get(cfg.partnerId as Id<"deliveryPartners">)
+      if (p && !p.deletedAt) return p._id
+    }
+    const code = await nextCounter(ctx, "partner", 2001)
+    const id = await ctx.db.insert("deliveryPartners", {
+      code, name: "Pathao Delta Force", provider: "pathao", locationId: cfg.locationId as Id<"locations">,
+      useOwnCredentials: true, missionOnly: true, isExchange: false, active: true, createdAt: Date.now(),
+    })
+    await setSetting(ctx, KEY, { ...cfg, partnerId: id })
+    return id
+  },
+})
+
+/** Saves the mission Pathao account's login (typed by the owner on the page) and/or its pickup store. */
+export const savePartnerLogin = mutation({
+  args: {
+    env: v.optional(v.union(v.literal("sandbox"), v.literal("production"))),
+    clientId: v.optional(v.string()), clientSecret: v.optional(v.string()), username: v.optional(v.string()), password: v.optional(v.string()),
+    pathaoStoreId: v.optional(v.number()),
+  },
+  handler: async (ctx, a) => {
+    await requirePerm(ctx, "partners.manage")
+    const cfg = await missionCfg(ctx)
+    const p = cfg?.partnerId ? await ctx.db.get(cfg.partnerId as Id<"deliveryPartners">) : null
+    if (!p || p.deletedAt) throw new ConvexError("The mission's Pathao account isn't set up yet")
+    const old = p.credentials ?? {}
+    const pick = (x: string | undefined, o: string | undefined) => (x && x.trim() ? x.trim() : o)
+    const credentials = {
+      env: a.env ?? old.env ?? "production",
+      clientId: pick(a.clientId, old.clientId), clientSecret: pick(a.clientSecret, old.clientSecret),
+      username: pick(a.username, old.username), password: a.password ? a.password : old.password,
+    }
+    const complete = !!(credentials.clientId && credentials.clientSecret && credentials.username && credentials.password)
+    const typed = [a.clientId, a.clientSecret, a.username, a.password].some((x) => x && x.trim())
+    if (typed && !complete) throw new ConvexError("Fill in all four boxes: Client ID, Client secret, login email and password")
+    const loginChanged = ["clientId", "clientSecret", "username", "password", "env"].some((k) => (credentials as any)[k] !== (old as any)[k])
+    await ctx.db.patch(p._id, {
+      useOwnCredentials: true, ...(complete ? { credentials } : {}),
+      ...(a.pathaoStoreId !== undefined ? { pathaoStoreId: a.pathaoStoreId } : {}),
+    })
+    // a new login must get a fresh Pathao token
+    if (loginChanged) await setSetting(ctx, `pathaoToken:${p._id}`, null)
+    return { complete }
+  },
+})
+
+// ---------------- the page ----------------
+export const config = query({
+  args: {},
+  handler: async (ctx) => {
+    const s = await currentStaff(ctx)
+    if (!s) return null
+    const cfg = await missionCfg(ctx)
+    const p = cfg?.partnerId ? await ctx.db.get(cfg.partnerId as Id<"deliveryPartners">) : null
+    const ready = await readyPartner(ctx, cfg)
+    const products: { id: Id<"products">; name: string }[] = []
+    for (const id of cfg?.productIds ?? []) {
+      const pr = await ctx.db.get(id as Id<"products">)
+      if (pr) products.push({ id: pr._id, name: pr.name })
+    }
+    const loc = cfg?.locationId ? await ctx.db.get(cfg.locationId as Id<"locations">) : null
+    return {
+      cfg, products, locationName: loc?.name ?? null,
+      canEdit: hasPerm(s.perms, "settings.manage"), canLogin: hasPerm(s.perms, "partners.manage"), canProfit: hasPerm(s.perms, "reports.view"),
+      partner: p && !p.deletedAt ? {
+        id: p._id, name: p.name, active: p.active, storeId: p.pathaoStoreId ?? null,
+        login: p.credentials?.clientId && p.credentials?.clientSecret && p.credentials?.username && p.credentials?.password
+          ? `${p.credentials.env === "sandbox" ? "Sandbox" : "Live"} · ${p.credentials.username}` : null,
+        ready: !!ready,
+      } : null,
+    }
+  },
+})
+
+/** Products to pick from (name search), for the mission's product list. */
+export const findProducts = query({
+  args: { q: v.string() },
+  handler: async (ctx, { q }) => {
+    if (!(await currentStaff(ctx))) return []
+    const t = q.trim().toLowerCase()
+    if (t.length < 2) return []
+    const out: { id: Id<"products">; name: string }[] = []
+    for (const p of await ctx.db.query("products").collect()) {
+      if ((p as any).deletedAt) continue
+      if (p.name.toLowerCase().includes(t)) out.push({ id: p._id, name: p.name })
+      if (out.length >= 12) break
+    }
+    return out
+  },
+})
+
+const DELIVERED = new Set(["delivered_due", "delivered_paid"])
+const RETURNED = new Set(["pending_returned", "returned", "damaged"])
+const WAITING = new Set(["pending", "on_hold"])
+const TO_PACK = new Set(["approved", "processing"])
+
+type DayRow = { day: string; orders: number; pairs: number; value: number; confirmed: number; cancelled: number; waiting: number; shipped: number; delivered: number; returned: number }
+
+/** Everything on the mission page except profit. Live: re-runs whenever a mission order changes. */
+export const overview = query({
+  args: {},
+  handler: async (ctx) => {
+    const s = await currentStaff(ctx)
+    if (!s || !hasPerm(s.perms, "orders.view")) return null
+    const cfg = await missionCfg(ctx)
+    if (!cfg) return { setUp: false as const }
+    const now = Date.now()
+    const today = bdDay(now)
+    const from = dayStart(cfg.startDay)
+    const orders = (await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION).gte("createdAt", from)).collect())
+      .filter((o) => !o.deletedAt)
+
+    const days = new Map<string, DayRow>()
+    const day = (d: string) => { let r = days.get(d); if (!r) { r = { day: d, orders: 0, pairs: 0, value: 0, confirmed: 0, cancelled: 0, waiting: 0, shipped: 0, delivered: 0, returned: 0 }; days.set(d, r) } return r }
+    const pairsOf = (o: Doc<"orders">) => o.items.reduce((t, i) => t + i.qty, 0)
+    let waitingNow = 0, toPack = 0, packed = 0, inTransit = 0, delivered = 0, returned = 0, cancelled = 0, bookFailed = 0, preOrder = 0
+    let shippedToday = 0, codCollected = 0, payout = 0, pathaoFee = 0, deliveredValue = 0, paidParcels = 0
+    // the 5-minute rule: orders made 10 AM – midnight, confirmed (or cancelled) within 5 minutes
+    const rule = { orders: 0, within5: 0, late: 0, open: 0, minutesSum: 0, handled: 0 }
+    const overdue: { id: Id<"orders">; invoice: string; customer: string; waitingMin: number }[] = []
+    const handledAt = (o: Doc<"orders">) => o.approvedAt ?? (o.status === "cancelled" ? o.statusChangedAt : undefined)
+
+    for (const o of orders) {
+      const d = day(bdDay(o.createdAt))
+      d.orders++; d.pairs += pairsOf(o); d.value += o.total
+      if (o.approvedAt) d.confirmed++
+      if (o.status === "cancelled") { d.cancelled++; cancelled++ }
+      if (WAITING.has(o.status)) { d.waiting++; waitingNow++ }
+      if (o.shippedAt || o.consignmentId) d.shipped++
+      if (DELIVERED.has(o.status)) {
+        d.delivered++; delivered++; deliveredValue += o.total
+        codCollected += o.courierCollected ?? 0
+      }
+      if (RETURNED.has(o.status)) { d.returned++; returned++ }
+      if (o.courierPaid) { payout += o.courierPayout ?? 0; paidParcels++ }
+      if (o.courierCost != null) pathaoFee += o.courierCost
+      if (TO_PACK.has(o.status)) toPack++
+      if (o.status === "pre_order" || o.status === "pre_order_bd") preOrder++
+      if (o.status === "ready_to_ship") packed++
+      if (o.status === "in_transit") inTransit++
+      if (o.courierError && !o.consignmentId && o.status !== "cancelled") bookFailed++
+      if (o.shippedAt && bdDay(o.shippedAt) === today) shippedToday++
+      if (bdDay(o.createdAt) === today && bdHour(o.createdAt) >= 10) {
+        rule.orders++
+        const h = handledAt(o)
+        if (h) {
+          rule.handled++
+          rule.minutesSum += (h - o.createdAt) / MIN
+          if (h - o.createdAt <= 5 * MIN) rule.within5++; else rule.late++
+        } else {
+          rule.open++
+        }
+      }
+      if (WAITING.has(o.status) && now - o.createdAt > 5 * MIN) {
+        overdue.push({ id: o._id, invoice: o.invoiceCode ?? `BB-${o.invoiceNo}`, customer: o.customerName, waitingMin: Math.round((now - o.createdAt) / MIN) })
+      }
+    }
+    overdue.sort((a, b) => b.waitingMin - a.waitingMin)
+    const t = days.get(today) ?? day(today)
+
+    // stock of the mission's products at the mission warehouse
+    const stock: { product: string; price: number; sizes: { label: string; sku: string; available: number; fake: number; real: number; reserved: number }[] }[] = []
+    for (const pid of cfg.productIds) {
+      const pr = await ctx.db.get(pid as Id<"products">)
+      if (!pr) continue
+      const vars = (await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", pr._id)).collect()).filter((x) => x.active)
+      const sizes: { label: string; sku: string; available: number; fake: number; real: number; reserved: number }[] = []
+      let price = 0
+      for (const vr of vars) {
+        price = Math.max(price, vr.price)
+        const st = cfg.locationId ? await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", vr._id).eq("locationId", cfg.locationId as Id<"locations">)).unique() : null
+        const available = st?.available ?? 0, fake = Math.max(0, Math.min(st?.virtual ?? 0, available))
+        sizes.push({ label: variantLabel(vr), sku: vr.sku, available, fake, real: available - fake, reserved: st?.processing ?? 0 })
+      }
+      sizes.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
+      stock.push({ product: pr.name, price: Math.round(price), sizes })
+    }
+
+    // the mission Pathao account's own invoices (payouts)
+    let acct: { paid: number; paidAmount: number; owed: number; owedAmount: number; fees: number } | null = null
+    if (cfg.partnerId) {
+      const inv = (await ctx.db.query("pathaoInvoices").withIndex("by_created", (q) => q.gte("createdAt", from)).collect()).filter((i) => i.partnerId === cfg.partnerId)
+      const paid = inv.filter((i) => i.status.toLowerCase() === "paid")
+      const owed = inv.filter((i) => i.status.toLowerCase() !== "paid")
+      acct = {
+        paid: paid.length, paidAmount: paid.reduce((x, i) => x + i.receivable, 0),
+        owed: owed.length, owedAmount: owed.reduce((x, i) => x + i.receivable, 0),
+        fees: inv.reduce((x, i) => x + i.totalFee, 0),
+      }
+    }
+
+    const finished = delivered + returned
+    return {
+      setUp: true as const,
+      name: cfg.name, active: cfg.active, startDay: cfg.startDay, endDay: cfg.endDay ?? null, today,
+      todayRow: t,
+      now: {
+        waiting: waitingNow, toPack, packed, inTransit, preOrder, bookFailed, shippedToday,
+      },
+      rule: { ...rule, avgMinutes: rule.handled ? Math.round((rule.minutesSum / rule.handled) * 10) / 10 : null },
+      overdue: overdue.slice(0, 8), overdueCount: overdue.length,
+      totals: {
+        orders: orders.length, pairs: orders.reduce((x, o) => x + pairsOf(o), 0), value: orders.reduce((x, o) => x + o.total, 0),
+        confirmed: orders.filter((o) => o.approvedAt).length, cancelled, delivered, returned, inTransit,
+        deliveryRate: finished ? Math.round((delivered / finished) * 1000) / 10 : null,
+        deliveredValue, codCollected, payout, paidParcels, pathaoFee,
+      },
+      account: acct,
+      days: [...days.values()].sort((a, b) => b.day.localeCompare(a.day)),
+      stock,
+    }
+  },
+})
+
+// ---------------- profit (same rules as the Profit page) ----------------
+export const missionIds = internalQuery({
+  args: { from: v.number() },
+  handler: async (ctx, { from }) =>
+    (await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION).gte("createdAt", from)).collect()).map((o) => o._id as string),
+})
+export const cfgInternal = internalQuery({ args: {}, handler: async (ctx) => await missionCfg(ctx) })
+export const profitViewer = internalQuery({
+  args: {},
+  handler: async (ctx) => { const s = await currentStaff(ctx); return !!s && hasPerm(s.perms, "reports.view") },
+})
+
+export function sumMission(report: any, ids: Set<string>) {
+  const rows = (report.orders as any[]).filter((r) => ids.has(r.id))
+  const r2 = (n: number) => Math.round(n * 100) / 100
+  const by = (oc: string) => rows.filter((r) => r.outcome === oc)
+  const sum = (rs: any[], k: string) => rs.reduce((t, r) => t + (r[k] ?? 0), 0)
+  const fin = rows.filter((r) => r.outcome !== "open")
+  const open = by("open")
+  return {
+    orders: rows.length,
+    delivered: by("delivered").length, returned: by("returned").length, cancelled: by("cancelled").length, inProgress: open.length,
+    revenue: r2(sum(fin, "revenue")), productCost: r2(sum(fin, "cogs")), pathao: r2(sum(fin, "courier")), packaging: r2(sum(fin, "packaging")), meta: r2(sum(fin, "meta")),
+    profit: r2(sum(fin, "profit")),
+    perDelivered: by("delivered").length ? r2(sum(fin, "profit") / by("delivered").length) : null,
+    held: { orders: open.length, value: r2(sum(open, "value")), productCost: r2(sum(open, "productCost")), meta: r2(sum(open, "meta")) },
+    costMissing: rows.filter((r) => r.costMissing && r.outcome === "delivered").length,
+    metaSync: report.sync ?? null,
+  }
+}
+
+export const profit = action({
+  args: {},
+  handler: async (ctx): Promise<any> => {
+    if (!(await ctx.runQuery(internal.mission.profitViewer, {}))) throw new ConvexError("You don't have permission to see profit.")
+    const cfg: MissionCfg | null = await ctx.runQuery(internal.mission.cfgInternal, {})
+    if (!cfg) return null
+    const from = dayStart(cfg.startDay)
+    const to = cfg.endDay ? Math.min(Date.now(), dayStart(cfg.endDay) + 86400000 - 1) : Date.now()
+    return await cached(ctx, `mission:profit:${cfg.startDay}:${cfg.endDay ?? ""}`, 3 * MIN, async () => {
+      const ids = new Set<string>(await ctx.runQuery(internal.mission.missionIds, { from }))
+      const report = await buildProfit(ctx, from, to, { allRows: true })
+      return { ...sumMission(report, ids), builtAt: Date.now() }
+    })
+  },
+})

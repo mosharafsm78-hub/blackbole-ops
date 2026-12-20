@@ -22,7 +22,7 @@ export const summary = query({
     if (!(await currentStaff(ctx))) return null
     const orders = await ctx.db.query("orders").withIndex("by_shipped", (q) => q.gte("shippedAt", from).lte("shippedAt", to)).collect()
     const locs = new Map((await ctx.db.query("locations").collect()).map((l) => [l._id as string, l]))
-    const dps = (await ctx.db.query("deliveryPartners").collect()).filter((p) => p.active && !p.deletedAt)
+    const dps = (await ctx.db.query("deliveryPartners").collect()).filter((p) => p.active && !p.deletedAt && !p.missionOnly)
     const cityOf = (id?: string) => (/dhaka|dhk/i.test(locs.get(id ?? "")?.name ?? "") ? "dhaka" : "ctg")
     // the courier that belongs to this warehouse (by city + exchange or not)
     const whPartner = (locId: string, city: string, ex: boolean) =>

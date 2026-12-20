@@ -376,7 +376,7 @@ export const syncAll = internalAction({
     const errors: string[] = []
     const one = async (r: (typeof rows)[number]) => {
       try {
-        const res = await pathao(ctx, `aladdin/api/v1/orders/${r.consignmentId}/info`)
+        const res = await pathao(ctx, `aladdin/api/v1/orders/${r.consignmentId}/info`, { partnerId: r.partnerId ?? undefined })
         const d = res?.data?.data ?? res?.data ?? {}
         const ps = String(d.order_status_slug ?? d.order_status ?? "")
         if (!ps) { failed++; errors.push(`${r.invoice} (${r.consignmentId}): no status`); return }
@@ -867,8 +867,9 @@ export const applyInvoice = internalMutation({
   args: {
     inv: v.object({ invoiceId: v.string(), createdAt: v.number(), collected: v.number(), deliveryFee: v.number(), codFee: v.number(), discount: v.number(), totalFee: v.number(), receivable: v.number(), status: v.string() }),
     lines: v.array(invoiceLine),
+    partnerId: v.optional(v.id("deliveryPartners")),
   },
-  handler: async (ctx, { inv, lines }) => {
+  handler: async (ctx, { inv, lines, partnerId }) => {
     const toPaid: { id: Id<"orders">; status: string }[] = []
     let matched = 0
     const paid = inv.status.toLowerCase() === "paid"
@@ -898,7 +899,7 @@ export const applyInvoice = internalMutation({
       if (paid && l.collected > 0 && ["ready_to_ship", "in_transit", "delivered_due"].includes(o.status)) toPaid.push({ id: o._id, status: o.status })
     }
     const old = await ctx.db.query("pathaoInvoices").withIndex("by_invoice", (q) => q.eq("invoiceId", inv.invoiceId)).first()
-    const row = { ...inv, parcels: lines.length, matched, syncedAt: Date.now() }
+    const row = { ...inv, parcels: lines.length, matched, syncedAt: Date.now(), ...(partnerId ? { partnerId } : {}) }
     if (old) await ctx.db.patch(old._id, row)
     else await ctx.db.insert("pathaoInvoices", row)
     await postPathaoInvoice(ctx, row) // paid payouts go straight into the accounts book
@@ -927,6 +928,15 @@ export const startReturnBackfill = internalMutation({
   },
 })
 
+/** Delivery partners that have their own live Pathao login (their parcels and payouts are on that account). */
+export const ownLoginPartners = internalQuery({
+  args: {},
+  handler: async (ctx) =>
+    (await ctx.db.query("deliveryPartners").collect())
+      .filter((p) => !p.deletedAt && p.provider === "pathao" && p.useOwnCredentials && p.credentials?.env === "production" && p.credentials?.clientId && p.credentials?.password)
+      .map((p) => p._id),
+})
+
 export const saveMoneySync = internalMutation({
   args: { result: v.any() },
   handler: async (ctx, { result }) => { await setSetting(ctx, "pathaoMoneySync", { ...result, at: Date.now() }) },
@@ -941,9 +951,14 @@ export const syncMoney = internalAction({
     if (refresh) days = Math.max(days, 120)
     const since = Date.now() - days * 86400000
     let parcels = 0, linked = 0, updated = 0, invoices = 0, paidMoved = 0
+    // the main Pathao account, then every delivery partner with its own live Pathao login (e.g. Operation Delta Force)
+    const accounts: (Id<"deliveryPartners"> | null)[] = [null, ...(await ctx.runQuery(internal.pathao.ownLoginPartners, {}))]
+    const accountErrors: string[] = []
+    for (const partnerId of accounts) {
+    try {
     // 1) parcels: link to orders, billing status
     for (let page = 1; page <= 60; page++) {
-      const res = await merchantGet(ctx, `${MB}/orders/all?transfer_status=4&archive=0&page=${page}&limit=100`)
+      const res = await merchantGet(ctx, `${MB}/orders/all?transfer_status=4&archive=0&page=${page}&limit=100`, partnerId)
       const d = res.json?.data
       const list: any[] = d?.data ?? []
       if (!res.ok || list.length === 0) break
@@ -964,7 +979,7 @@ export const syncMoney = internalAction({
     // quick runs stop after a long run of invoices we already have; deep runs (more than 20 days) read everything in range
     const stopAfterKnown = days > 20 ? Infinity : 25
     for (let page = 1; page <= 60 && knownStreak < stopAfterKnown; page++) {
-      const res = await merchantGet(ctx, `${MB}/monetary/invoices/receivable?page=${page}&limit=20`)
+      const res = await merchantGet(ctx, `${MB}/monetary/invoices/receivable?page=${page}&limit=20`, partnerId)
       const list: any[] = res.json?.data?.data ?? []
       if (!res.ok || list.length === 0) break
       const known = await ctx.runQuery(internal.pathao.knownInvoices, { ids: list.map((i) => String(i.order_invoice_id)) })
@@ -976,7 +991,7 @@ export const syncMoney = internalAction({
         const status = String(i.status ?? "")
         if (!refresh && known[id] && known[id] === status && status.toLowerCase() === "paid") { knownStreak++; continue }
         knownStreak = 0
-        const br = await merchantGet(ctx, `${MB}/monetary/invoices/${encodeURIComponent(id)}/breakdown`)
+        const br = await merchantGet(ctx, `${MB}/monetary/invoices/${encodeURIComponent(id)}/breakdown`, partnerId)
         const lines = (br.json?.data ?? []).map((l: any) => ({
           cid: String(l.consignment_id), mid: l.merchant_order_id ? String(l.merchant_order_id) : undefined, type: String(l.invoice_type ?? ""),
           collected: Number(l.collected_amount) || 0, payout: Number(l.payout) || 0, fee: Number(l.final_fee) || 0,
@@ -987,13 +1002,20 @@ export const syncMoney = internalAction({
             discount: Number(i.discount) || 0, totalFee: Number(i.total_fee) || 0, receivable: Number(i.receivable_amount) || 0, status,
           },
           lines,
+          partnerId: partnerId ?? undefined,
         })
         invoices++
         for (const o of toPaid) if (await moveTo(ctx, o.id, o.status as OrderStatus, "delivered_paid", `Pathao paid (invoice ${id})`)) paidMoved++
       }
       if (tooOld) break
     }
-    const result = { parcels, linked, updated, invoices, paidMoved, days }
+    } catch (e) {
+      // one account failing (e.g. a partner's login not working) never stops the others
+      if (partnerId === null) throw e
+      accountErrors.push(`${partnerId}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200))
+    }
+    }
+    const result = { parcels, linked, updated, invoices, paidMoved, days, accounts: accounts.length, ...(accountErrors.length ? { accountErrors } : {}) }
     await ctx.runMutation(internal.pathao.saveMoneySync, { result })
     return result
   },

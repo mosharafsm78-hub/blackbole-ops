@@ -174,7 +174,8 @@ export async function defaultLocation(ctx: QueryCtx) {
 export async function defaultPartner(ctx: QueryCtx, locationId: Id<"locations">) {
   const loc = await ctx.db.get(locationId)
   if (loc?.noCourier) return null // exchange warehouse: no courier, never Pathao
-  const all = (await ctx.db.query("deliveryPartners").collect()).filter((p) => p.active && !p.deletedAt)
+  // a mission-only partner (e.g. the Delta Force Pathao account) is never a warehouse's default courier
+  const all = (await ctx.db.query("deliveryPartners").collect()).filter((p) => p.active && !p.deletedAt && !p.missionOnly)
   return (
     all.find((p) => p.locationId === locationId && p.provider === "pathao" && !p.isExchange) ??
     all.find((p) => p.locationId === locationId) ??

@@ -16,6 +16,7 @@ import {
   hasPreOrderItem, moveOrderStock, preOrderOrigin, nextCounter, notify, pathaoBookAt, requirePerm,
 } from "./lib"
 import { variantPhoto } from "./lib"
+import { MISSION, missionMatch, readyPartner } from "./mission"
 import {
   ACCOUNTABILITY_ROUTING, CSAT_FOLLOWUP_OUTCOMES, HOLD_CHIPS, holdBucket, EXCHANGE_SUBS, STATUS_BUCKET, STATUS_LABEL, STATUS_TABS, TRANSITIONS, canTransition, hasPerm, isRealReason, moveKey, returnReasonMissing, normalizePhone, orderTotals,
   type OrderStatus,
@@ -112,6 +113,19 @@ export async function insertOrder(ctx: MutationCtx, o: NewOrder, byName: string,
   if (o.items.length === 0) throw new ConvexError("Add at least one product")
   const blocked = await isBlocked(ctx, phone, o.ipAddress)
   if (blocked && !opts.allowBlocked) throw new ConvexError(blocked)
+  // Operation Delta Force: an order of only mission products ships from the mission warehouse on the mission's Pathao
+  const mission = o.isExchange || o.exchangeOfId ? null : await missionMatch(ctx, o.items)
+  let missionNote: string | null = null
+  if (mission?.route && o.deliveryType !== "pickup" && mission.cfg.locationId) {
+    const given = o.locationId ? await ctx.db.get(o.locationId) : null
+    if (!given?.noCourier) {
+      const mp = await readyPartner(ctx, mission.cfg)
+      if (o.locationId !== mission.cfg.locationId || (mp && o.deliveryPartnerId !== mp._id)) {
+        o = { ...o, locationId: mission.cfg.locationId as Id<"locations">, deliveryPartnerId: mp?._id ?? (o.locationId === mission.cfg.locationId ? o.deliveryPartnerId : undefined) }
+        missionNote = mp ? `${mission.cfg.name}: ships from the mission warehouse on ${mp.name}` : `${mission.cfg.name}: ships from the mission warehouse (mission Pathao account not connected yet, so the warehouse's usual Pathao is used)`
+      }
+    }
+  }
   const location = o.locationId ? await ctx.db.get(o.locationId) : await defaultLocation(ctx)
   if (!location) throw new ConvexError("Add a warehouse in Settings first")
 
@@ -169,8 +183,10 @@ export async function insertOrder(ctx: MutationCtx, o: NewOrder, byName: string,
     purchaseCost: await computePurchaseCost(ctx, o.items),
     preOrder: preOrder || undefined,
     preOrderFrom: poFrom ?? undefined,
+    mission: mission ? MISSION : undefined,
   })
   await bumpStatusCount(ctx, status, 1)
+  if (missionNote) await logOrder(ctx, orderId, missionNote, "System")
   if (noCourier) await logOrder(ctx, orderId, `Exchange warehouse (${location.name}) — this order is NOT sent to Pathao`, byName)
   if (!noCourier && !o.pathaoCityId && o.deliveryType !== "pickup" && partner?.provider === "pathao" && o.address.trim().length >= 10) {
     await ctx.scheduler.runAfter(0, internal.pathao.autoPlace, { orderId })
@@ -1028,7 +1044,7 @@ export const runAutoApprove = internalMutation({
 
 // ---------- edits ----------
 async function partnerForLocation(ctx: QueryCtx, locationId: Id<"locations">, exchange: boolean) {
-  const all = (await ctx.db.query("deliveryPartners").collect()).filter((p) => p.active && !p.deletedAt && p.locationId === locationId)
+  const all = (await ctx.db.query("deliveryPartners").collect()).filter((p) => p.active && !p.deletedAt && !p.missionOnly && p.locationId === locationId)
   return all.find((p) => p.provider === "pathao" && !!p.isExchange === exchange) ?? (await defaultPartner(ctx, locationId))
 }
 
@@ -1067,8 +1083,11 @@ export const update = mutation({
     if (newLoc?.isOutlet) throw new ConvexError(`${newLoc.name} is an outlet — orders can't be shipped from it. Move the pair to a warehouse first.`)
     const noCourier = !!newLoc?.noCourier // exchange warehouse: never Pathao
     // Warehouse changed and no courier picked: use the courier linked to the new warehouse (was: kept the old warehouse's Pathao store)
+    // Operation Delta Force: a mission order moved to the mission warehouse goes on the mission's Pathao account
+    const mission = order.isExchange || order.exchangeOfId ? null : await missionMatch(ctx, items, order.createdAt)
+    const missionPartner = mission?.route && a.locationId === mission.cfg.locationId ? await readyPartner(ctx, mission.cfg) : null
     const partner = noCourier ? null : a.deliveryPartnerId ? await ctx.db.get(a.deliveryPartnerId)
-      : locationChanged ? await partnerForLocation(ctx, a.locationId, !!order.isExchange) : null
+      : locationChanged ? (missionPartner ?? await partnerForLocation(ctx, a.locationId, !!order.isExchange)) : null
     const t = orderTotals(items, a.discount, a.deliveryFee, order.paidAmount)
     await ctx.db.patch(order._id, {
       customerName: a.customerName, phone, email: a.email, address: a.address, cityName: a.cityName,
@@ -1082,6 +1101,7 @@ export const update = mutation({
       customerNote: a.customerNote, additionalInfo: a.additionalInfo, updatedAt: Date.now(),
       itemCount: items.reduce((s, i) => s + i.qty, 0), purchaseCost: await computePurchaseCost(ctx, items),
       hasUpsell: order.hasUpsell || a.source === "Up Sell",
+      mission: mission ? MISSION : undefined,
       ...(await (async () => { const f = await preOrderOrigin(ctx, items); return { preOrder: f !== null || undefined, preOrderFrom: f ?? undefined } })()),
     })
     if (reserved) {
@@ -1785,7 +1805,7 @@ export const setCourier = internalMutation({
 export const shippedForSync = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const out: { _id: Id<"orders">; invoice: string; consignmentId: string; status: string; partnerCreds: any }[] = []
+    const out: { _id: Id<"orders">; invoice: string; consignmentId: string; status: string; partnerCreds: any; partnerId: Id<"deliveryPartners"> | null }[] = []
     const partners = await ctx.db.query("deliveryPartners").collect()
     for (const st of ["ready_to_ship", "in_transit", "delivered_due", "pending_returned"] as const) {
       const rows = await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).take(400)
@@ -1793,7 +1813,7 @@ export const shippedForSync = internalMutation({
         if (!r.consignmentId || r.courier !== "pathao" || r.deletedAt) continue
         if (/^R[BE]/i.test(r.consignmentId)) continue // Pathao return parcels (RB/RE) — Pathao's order lookup doesn't know them
         const p = partners.find((x) => x._id === r.deliveryPartnerId)
-        out.push({ _id: r._id, invoice: invoiceLabel(r), consignmentId: r.consignmentId, status: r.status, partnerCreds: p?.useOwnCredentials ? p.credentials ?? null : null })
+        out.push({ _id: r._id, invoice: invoiceLabel(r), consignmentId: r.consignmentId, status: r.status, partnerCreds: p?.useOwnCredentials ? p.credentials ?? null : null, partnerId: p?.useOwnCredentials && p.credentials ? p._id : null })
       }
     }
     return out

@@ -1,0 +1,348 @@
+import { useEffect, useState } from "react"
+import { Link, createFileRoute } from "@tanstack/react-router"
+import { useAction, useMutation, useQuery } from "convex/react"
+import { RefreshCw, X } from "lucide-react"
+import { toast } from "sonner"
+import { api } from "@/convex/_generated/api"
+import type { Id } from "@/convex/_generated/dataModel"
+import { Guard } from "@/components/app-shell"
+import { Loading, PageHeader, Pill, Stat } from "@/components/bits"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { dateTime, errMsg, taka } from "@/lib/format"
+import { cn } from "@/lib/utils"
+
+export const Route = createFileRoute("/_app/mission")({
+  component: () => (
+    <Guard perm="orders.view">
+      <Mission />
+    </Guard>
+  ),
+})
+
+const bdToday = () => new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10)
+const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" })
+const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—")
+
+function Mission() {
+  const conf = useQuery(api.mission.config)
+  const data = useQuery(api.mission.overview)
+  const [setup, setSetup] = useState(false)
+  const [login, setLogin] = useState(false)
+
+  if (conf === undefined || data === undefined) return <Loading />
+  if (conf === null || data === null) return <p className="text-sm text-muted-foreground">You don't have access to this page.</p>
+
+  const p = conf.partner
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={conf.cfg?.name ?? "Operation Delta Force"}
+        sub={data.setUp ? `${dayName(data.startDay)}${data.endDay ? ` – ${dayName(data.endDay)}` : " onwards"} · ${conf.products.map((x) => x.name.replace(/^BlackBole\s+/i, "")).join(", ") || "no products yet"} · ships from ${conf.locationName ?? "—"}` : "Set up the mission to start tracking it."}
+      >
+        {data.setUp && !data.active && <Pill tone="gray">Paused</Pill>}
+        {conf.canEdit && <Button variant="outline" size="sm" onClick={() => setSetup(true)}>Mission settings</Button>}
+      </PageHeader>
+
+      {/* Pathao account: one line, only while something needs doing */}
+      {data.setUp && (!p || !p.ready) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-tone-amber/40 bg-tone-amber-bg px-4 py-3 text-sm">
+          <span>
+            {!p ? "The mission's own Pathao account isn't added yet." : !p.login ? "Connect the new Pathao account: paste its API keys once." : "Pick the Pathao pickup store for the mission."}
+            {" "}Until then, mission orders use the Dhaka warehouse's usual Pathao.
+          </span>
+          {conf.canLogin && <Button size="sm" onClick={() => setLogin(true)}>Connect Pathao account</Button>}
+        </div>
+      )}
+
+      {!data.setUp ? (
+        conf.canEdit ? <Button onClick={() => setSetup(true)}>Set up the mission</Button> : null
+      ) : (
+        <Body data={data} canProfit={conf.canProfit} partnerName={p?.ready ? `${p.name} · ${p.login}` : null} onLogin={conf.canLogin ? () => setLogin(true) : undefined} />
+      )}
+
+      {setup && <SetupDialog conf={conf} onClose={() => setSetup(false)} />}
+      {login && <LoginDialog partner={p} onClose={() => setLogin(false)} />}
+    </div>
+  )
+}
+
+type Overview = Extract<NonNullable<ReturnType<typeof useQuery<typeof api.mission.overview>>>, { setUp: true }>
+
+function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canProfit: boolean; partnerName: string | null; onLogin?: () => void }) {
+  const t = data.todayRow
+  const r = data.rule
+  return (
+    <>
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Today</h2>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Stat label="Orders today" value={t.orders} hint={`${t.pairs} pairs · ${taka(t.value)}`} />
+          <Stat label="Confirmed today" value={t.confirmed} hint={`${t.cancelled} cancelled · ${data.now.waiting} waiting now`} tone={data.now.waiting ? "amber" : undefined} />
+          <Stat
+            label="Confirmed within 5 min"
+            value={r.orders ? pct(r.within5, r.orders) : "—"}
+            hint={r.orders ? `${r.within5} of ${r.orders} orders since 10 AM${r.avgMinutes != null ? ` · avg ${r.avgMinutes} min` : ""}` : "Orders from 10 AM to midnight"}
+            tone={r.orders && r.within5 < r.orders ? "red" : r.orders ? "green" : undefined}
+          />
+          <Stat label="Handed to Pathao today" value={data.now.shippedToday} hint={`${data.now.packed} packed, waiting for 7 PM pickup · ${data.now.toPack} to pack`} />
+        </div>
+        {data.overdueCount > 0 && (
+          <div className="mt-3 rounded-lg border border-tone-red/30 bg-card p-3 text-sm">
+            <div className="mb-1 font-medium text-tone-red">{data.overdueCount} {data.overdueCount === 1 ? "order is" : "orders are"} waiting more than 5 minutes</div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {data.overdue.map((o) => (
+                <Link key={o.id} to="/order" search={{ id: o.id }} className="text-tone-blue hover:underline">
+                  {o.invoice} · {o.customer} · {o.waitingMin < 120 ? `${o.waitingMin} min` : `${Math.round(o.waitingMin / 60)} h`}
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+        {data.now.bookFailed > 0 && (
+          <p className="mt-2 text-sm text-tone-red">{data.now.bookFailed} mission {data.now.bookFailed === 1 ? "order" : "orders"} couldn't be booked on Pathao. Open Orders and filter by the error to retry.</p>
+        )}
+      </section>
+
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Whole mission</h2>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Stat label="Orders" value={data.totals.orders} hint={`${data.totals.pairs} pairs · ${data.totals.confirmed} confirmed · ${data.totals.cancelled} cancelled`} />
+          <Stat label="Delivered" value={data.totals.delivered} hint={`${data.totals.returned} returned · ${data.totals.inTransit} on the way${data.totals.deliveryRate != null ? ` · ${data.totals.deliveryRate}% delivered` : ""}`} tone="green" />
+          <Stat label="Cash Pathao collected" value={taka(data.totals.codCollected)} hint={`Delivered orders worth ${taka(data.totals.deliveredValue)}`} />
+          <Stat
+            label="Paid to us by Pathao"
+            value={taka(data.totals.payout)}
+            hint={data.account ? `${data.account.paid} payouts from the mission account${data.account.owed ? ` · ${taka(data.account.owedAmount)} still owed` : ""}` : `${data.totals.paidParcels} parcels paid`}
+          />
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {partnerName ? <>Booked on {partnerName}.</> : <>Mission Pathao account not connected{onLogin ? <> — <button className="text-tone-blue hover:underline" onClick={onLogin}>connect it</button></> : null}.</>}
+        </p>
+      </section>
+
+      {canProfit && <Profit />}
+
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Stock at the mission warehouse</h2>
+        <div className="grid gap-3 lg:grid-cols-2">
+          {data.stock.map((s) => {
+            const real = s.sizes.reduce((x, z) => x + z.real, 0)
+            return (
+              <div key={s.product} className="rounded-lg border bg-card p-3">
+                <div className="mb-2 flex items-baseline justify-between gap-2">
+                  <div className="font-medium">{s.product.replace(/^BlackBole\s+/i, "")}</div>
+                  <div className="text-xs text-muted-foreground">{taka(s.price)} · {real} real pairs</div>
+                </div>
+                <table className="w-full text-sm tabular-nums">
+                  <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1 font-medium">Size</th><th className="py-1 font-medium text-right">Real</th><th className="py-1 font-medium text-right">Fake</th><th className="py-1 font-medium text-right">Reserved</th></tr></thead>
+                  <tbody className="divide-y">
+                    {s.sizes.map((z) => (
+                      <tr key={z.sku}>
+                        <td className="py-1">{z.label}</td>
+                        <td className={cn("py-1 text-right font-medium", z.real <= 0 && "text-tone-red")}>{z.real}</td>
+                        <td className="py-1 text-right text-muted-foreground">{z.fake || "—"}</td>
+                        <td className="py-1 text-right text-muted-foreground">{z.reserved || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Day by day</h2>
+        <div className="overflow-x-auto rounded-lg border bg-card">
+          <table className="w-full text-sm tabular-nums">
+            <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+              <tr>{["Day", "Orders", "Pairs", "Confirmed", "Cancelled", "Waiting", "Sent", "Delivered", "Returned", "Value"].map((h, i) => <th key={h} className={cn("p-2 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y">
+              {data.days.map((d) => (
+                <tr key={d.day} className={d.day === data.today ? "bg-muted/30" : undefined}>
+                  <td className="p-2">{dayName(d.day)}</td>
+                  <td className="p-2 text-right font-medium">{d.orders}</td>
+                  <td className="p-2 text-right">{d.pairs}</td>
+                  <td className="p-2 text-right">{d.confirmed}</td>
+                  <td className="p-2 text-right">{d.cancelled}</td>
+                  <td className="p-2 text-right">{d.waiting}</td>
+                  <td className="p-2 text-right">{d.shipped}</td>
+                  <td className="p-2 text-right">{d.delivered}</td>
+                  <td className="p-2 text-right">{d.returned}</td>
+                  <td className="p-2 text-right">{taka(d.value)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  )
+}
+
+function Profit() {
+  const run = useAction(api.mission.profit)
+  const [p, setP] = useState<any>(undefined)
+  const [busy, setBusy] = useState(false)
+  const load = () => { setBusy(true); run({}).then(setP).catch((e) => { setP(null); toast.error(errMsg(e)) }).finally(() => setBusy(false)) }
+  useEffect(load, []) // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <section>
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="text-sm font-semibold">Real profit</h2>
+        <Button variant="ghost" size="sm" onClick={load} disabled={busy}><RefreshCw className={cn("size-4", busy && "animate-spin")} /></Button>
+      </div>
+      {p === undefined ? <Loading /> : !p ? null : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Stat label="Profit on finished orders" value={taka(p.profit)} tone={p.profit < 0 ? "red" : "green"} hint={`${p.delivered} delivered · ${p.returned} returned · ${p.cancelled} cancelled`} />
+            <Stat label="Profit per delivered order" value={p.perDelivered == null ? "—" : taka(p.perDelivered)} />
+            <Stat label="Meta spend on finished orders" value={taka(p.meta)} hint="Real spend recorded in Ops" />
+            <Stat label="Still in progress" value={p.held.orders} hint={`Not counted as profit yet · ${taka(p.held.meta)} Meta already spent on them`} />
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Sales {taka(p.revenue)} − products {taka(p.productCost)} − Pathao {taka(p.pathao)} − boxes {taka(p.packaging)} − Meta {taka(p.meta)}. Same rules as the Profit page; fixed costs not included.
+            {p.costMissing ? ` ${p.costMissing} delivered ${p.costMissing === 1 ? "order has" : "orders have"} no product cost in Ops, so profit there is too high.` : ""}
+            {" "}Worked out {dateTime(p.builtAt)}.
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
+function SetupDialog({ conf, onClose }: { conf: NonNullable<ReturnType<typeof useQuery<typeof api.mission.config>>>; onClose: () => void }) {
+  const save = useMutation(api.mission.saveConfig)
+  const ensure = useMutation(api.mission.ensurePartner)
+  const locations = (useQuery(api.team.listLocations) ?? []).filter((l) => l.active && !l.isOutlet && !l.noCourier)
+  const [name, setName] = useState(conf.cfg?.name ?? "Operation Delta Force")
+  const [active, setActive] = useState(conf.cfg?.active ?? true)
+  const [startDay, setStart] = useState(conf.cfg?.startDay ?? bdToday())
+  const [endDay, setEnd] = useState(conf.cfg?.endDay ?? "")
+  const [locationId, setLoc] = useState<string>(conf.cfg?.locationId ?? locations.find((l) => /dhaka/i.test(l.name))?._id ?? "")
+  const [products, setProducts] = useState<{ id: string; name: string }[]>(conf.products.map((p) => ({ id: p.id, name: p.name })))
+  const [q, setQ] = useState("")
+  const found = useQuery(api.mission.findProducts, { q })
+  const [busy, setBusy] = useState(false)
+
+  async function submit() {
+    setBusy(true)
+    try {
+      const r = await save({ name, active, startDay, endDay: endDay || undefined, locationId: (locationId || locations.find((l) => /dhaka/i.test(l.name))?._id) as Id<"locations">, productIds: products.map((p) => p.id as Id<"products">) })
+      await ensure({})
+      toast.success(`Saved. ${r.tagged} orders added to the mission${r.cleared ? `, ${r.cleared} taken off` : ""}.`)
+      onClose()
+    } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader><DialogTitle>Mission settings</DialogTitle></DialogHeader>
+        <div className="grid gap-3">
+          <div className="grid gap-1.5"><Label>Name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-1.5"><Label>Starts</Label><Input type="date" value={startDay} onChange={(e) => setStart(e.target.value)} /></div>
+            <div className="grid gap-1.5"><Label>Ends (optional)</Label><Input type="date" value={endDay} onChange={(e) => setEnd(e.target.value)} /></div>
+          </div>
+          <div className="grid gap-1.5"><Label>Ships from</Label>
+            <select className="h-9 rounded-md border bg-background px-2 text-sm" value={locationId} onChange={(e) => setLoc(e.target.value)}>
+              <option value="">—</option>
+              {locations.map((l) => <option key={l._id} value={l._id}>{l.name}</option>)}
+            </select>
+          </div>
+          <div className="grid gap-1.5">
+            <Label>Mission products</Label>
+            <div className="flex flex-wrap gap-1">
+              {products.map((p) => (
+                <span key={p.id} className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
+                  {p.name}<button onClick={() => setProducts((x) => x.filter((y) => y.id !== p.id))}><X className="size-3" /></button>
+                </span>
+              ))}
+            </div>
+            <Input placeholder="Add a product: type its name" value={q} onChange={(e) => setQ(e.target.value)} />
+            {(found ?? []).filter((f) => !products.some((p) => p.id === f.id)).map((f) => (
+              <button key={f.id} className="rounded px-2 py-1 text-left text-sm hover:bg-muted" onClick={() => { setProducts((x) => [...x, { id: f.id, name: f.name }]); setQ("") }}>{f.name}</button>
+            ))}
+          </div>
+          <label className="flex items-center gap-2 text-sm"><Switch checked={active} onCheckedChange={setActive} /> Mission running</label>
+          <p className="text-xs text-muted-foreground">Orders with only these products ship from the warehouse above on the mission's Pathao account. Exchanges and mixed orders keep their usual route.</p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={submit} disabled={busy || !products.length}>{busy ? "Saving…" : "Save"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function LoginDialog({ partner, onClose }: { partner: { id: Id<"deliveryPartners">; login: string | null; storeId: number | null } | null; onClose: () => void }) {
+  const saveLogin = useMutation(api.mission.savePartnerLogin)
+  const ensure = useMutation(api.mission.ensurePartner)
+  const test = useAction(api.pathao.testConnection)
+  const [f, setF] = useState({ clientId: "", clientSecret: "", username: "", password: "" })
+  const [stores, setStores] = useState<{ id: number; name: string; active: boolean }[] | null>(null)
+  const [store, setStore] = useState<number | null>(partner?.storeId ?? null)
+  const [busy, setBusy] = useState(false)
+  const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v }))
+
+  async function connect() {
+    setBusy(true)
+    try {
+      const id = partner?.id ?? (await ensure({}))
+      const typed = Object.values(f).some((x) => x.trim())
+      if (!typed && !partner?.login) throw new Error("Paste the new account's Client ID, Client secret, login email and password")
+      if (typed) await saveLogin({ env: "production", ...f })
+      const list = await test({ partnerId: id })
+      setStores(list)
+      if (list.length === 1) setStore(list[0].id)
+      toast.success("Pathao account connected")
+    } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
+  }
+  async function finish() {
+    if (!store) return
+    setBusy(true)
+    try { await saveLogin({ pathaoStoreId: store }); toast.success("Mission orders will now go on this Pathao account"); onClose() }
+    catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogHeader><DialogTitle>Connect the mission's Pathao account</DialogTitle></DialogHeader>
+        <div className="grid gap-2">
+          <p className="text-xs text-muted-foreground">
+            In the new Pathao account: Developers API → Merchant API Credentials. Copy the Client ID and Client secret, and use that account's login email and password.
+            {partner?.login ? ` Saved: ${partner.login}. Leave the boxes empty to keep it.` : ""}
+          </p>
+          <Input placeholder="Client ID" autoComplete="off" data-1p-ignore value={f.clientId} onChange={(e) => set("clientId", e.target.value)} />
+          <Input placeholder="Client secret" type="password" autoComplete="new-password" data-1p-ignore value={f.clientSecret} onChange={(e) => set("clientSecret", e.target.value)} />
+          <Input placeholder="Pathao login email" autoComplete="off" data-1p-ignore value={f.username} onChange={(e) => set("username", e.target.value)} />
+          <Input placeholder="Pathao login password" type="password" autoComplete="new-password" data-1p-ignore value={f.password} onChange={(e) => set("password", e.target.value)} />
+          <Button onClick={connect} disabled={busy}>{busy ? "Checking…" : "Save and test"}</Button>
+          {stores && (
+            <div className="mt-2 grid gap-1">
+              <Label>Pickup store</Label>
+              {stores.length === 0 ? <p className="text-sm text-tone-red">This account has no pickup store yet. Add the Dhaka warehouse as a store in Pathao first.</p> : stores.map((s) => (
+                <Button key={s.id} type="button" size="sm" variant={store === s.id ? "default" : "outline"} onClick={() => setStore(s.id)}>
+                  {s.name} ({s.id}){s.active ? "" : " · not active"}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={finish} disabled={busy || !store}>Use this account</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

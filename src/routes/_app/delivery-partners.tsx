@@ -54,7 +54,7 @@ function Partners() {
               {rows.map((p) => (
                 <tr key={p._id} className="hover:bg-muted/30">
                   <td className="p-3 text-muted-foreground">D-{p.code}</td>
-                  <td className="p-3 font-medium">{p.name} {p.isExchange && <Pill tone="amber">Exchange</Pill>}</td>
+                  <td className="p-3 font-medium">{p.name} {p.isExchange && <Pill tone="amber">Exchange</Pill>} {p.missionOnly && <Pill tone="violet">Delta Force only</Pill>}</td>
                   <td className="p-3 capitalize">{p.provider}{p.useOwnCredentials ? " · own login" : ""}</td>
                   <td className="p-3">{p.contactPerson ?? "—"}</td>
                   <td className="p-3">{p.phone ?? "—"}</td>

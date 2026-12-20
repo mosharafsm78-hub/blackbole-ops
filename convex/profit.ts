@@ -227,7 +227,7 @@ const outcomeOf = (s: string): Outcome => DELIVERED.includes(s) ? "delivered" : 
 /** Most orders listed row by row (one saved report has to stay under the database's 1 MB per record). */
 export const MAX_LISTED = 1500
 
-export async function buildProfit(ctx: any, from: number, to: number) {
+export async function buildProfit(ctx: any, from: number, to: number, opts: { allRows?: boolean } = {}) {
   const fromDay = bdDay(from), toDay = bdDay(to)
   const orders: any[] = []
   let cursor: string | null = null
@@ -504,7 +504,7 @@ export async function buildProfit(ctx: any, from: number, to: number) {
     products: [...prod.values()].map((p) => ({ ...p, revenue: Math.round(p.revenue), productCost: Math.round(p.productCost), courier: Math.round(p.courier), packaging: Math.round(p.packaging), meta: Math.round(p.meta), profit: Math.round(p.profit), deliveredProfit: Math.round(p.deliveredProfit), deliveredMeta: Math.round(p.deliveredMeta), deliveredRevenue: Math.round(p.deliveredRevenue), returnLoss: Math.round(p.returnLoss), cancelLoss: Math.round(p.cancelLoss) })).sort((a, b) => b.delivered + b.returned - (a.delivered + a.returned)),
     // a long range (e.g. "Till now") lists only the newest orders, so the page stays fast; every total above uses all of them
     ordersTotal: rows.length,
-    orders: rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_LISTED).map(({ _items, ...r }) => r),
+    orders: rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, opts.allRows ? rows.length : MAX_LISTED).map(({ _items, ...r }) => r),
   }
 }
 

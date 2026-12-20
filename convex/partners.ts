@@ -17,7 +17,7 @@ export const list = query({
         locationId: p.locationId, locationName: locs.find((l) => l._id === p.locationId)?.name ?? "",
         pathaoStoreId: p.pathaoStoreId, useOwnCredentials: !!p.useOwnCredentials,
         credentialsHint: p.credentials ? `${p.credentials.env} · ${p.credentials.username}` : null,
-        isExchange: !!p.isExchange, active: p.active, createdAt: p.createdAt,
+        isExchange: !!p.isExchange, missionOnly: !!p.missionOnly, active: p.active, createdAt: p.createdAt,
       }))
   },
 })

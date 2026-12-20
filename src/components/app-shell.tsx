@@ -5,7 +5,7 @@ import { Authenticated, AuthLoading, Unauthenticated, useAction, useConvex, useM
 import { toast } from "sonner"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
-  BarChart3, BookOpen, Wallet, TrendingUp, LayoutDashboard, ShoppingBag, PlusCircle, Package, Boxes, PackagePlus, Users, Settings, LogOut, KeyRound, Menu, ShoppingCart, Search, Truck, Upload, ScanLine, Lock, Globe, MessageCircle, Target, ShieldAlert, Trophy, Flag, ClipboardCheck, Star, Inbox, Store, Eye,
+  BarChart3, BookOpen, Wallet, TrendingUp, LayoutDashboard, ShoppingBag, PlusCircle, Package, Boxes, PackagePlus, Users, Settings, LogOut, KeyRound, Menu, ShoppingCart, Search, Truck, Upload, ScanLine, Lock, Globe, MessageCircle, Target, ShieldAlert, Trophy, Flag, ClipboardCheck, Star, Inbox, Store, Eye, Crosshair,
 } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import { hasPerm } from "@/convex/rules"
@@ -41,6 +41,7 @@ const NAV = [
   // Open to all staff, like Pulse: the marketing team works from it.
   { to: "/target", label: "Target", icon: Flag, perm: null, color: "bg-tone-blue-bg text-tone-blue", group: "" },
   { to: "/target/cx", label: "Target (CX)", icon: Flag, perm: null, color: "bg-tone-indigo-bg text-tone-indigo", group: "" },
+  { to: "/mission", label: "Delta Force", icon: Crosshair, perm: "orders.view", color: "bg-tone-red-bg text-tone-red", group: "" },
   { to: "/orders", label: "Orders", icon: ShoppingBag, perm: "orders.view", color: "bg-tone-amber-bg text-tone-amber", group: "Orders" },
   { to: "/new-order", label: "New order", icon: PlusCircle, perm: "orders.create", color: "bg-tone-green-bg text-tone-green", group: "Orders" },
   { to: "/abandoned", label: "Abandoned carts", icon: ShoppingCart, perm: "orders.view", color: "bg-tone-red-bg text-tone-red", group: "Orders" },
