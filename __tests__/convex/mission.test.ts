@@ -1,5 +1,5 @@
 import { convexTest } from "convex-test"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import schema from "../../convex/schema"
 import { api, internal } from "../../convex/_generated/api"
 import type { Id } from "../../convex/_generated/dataModel"
@@ -95,6 +95,56 @@ describe("Operation Delta Force", () => {
     // a product taken off the list takes its orders off the mission
     await as.mutation(api.mission.saveConfig, { active: true, productIds: [], locationId: dhaka, startDay: today() })
     expect(((await as.query(api.mission.overview, {})) as any).totals.orders).toBe(0)
+  })
+
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+  it("scan to In Transit books a mission order on the mission's Pathao account, never the main one", async () => {
+    vi.useFakeTimers()
+    const { t, as, ctg, dhaka, dhkPartner, knitVar, loaferVar, knitProduct } = await setup()
+    await t.run((ctx) => ctx.db.insert("settings", { key: "pathao", value: { env: "production", clientId: "MAIN", clientSecret: "MAIN", username: "main@x.com", password: "m" } }))
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: today() })
+    // order came in before the mission account was connected: it got Dhaka's usual Pathao
+    const early = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000010")
+    expect((await t.run((ctx) => ctx.db.get(early.orderId as Id<"orders">)))!.deliveryPartnerId).toBe(dhkPartner)
+    const mp = await as.mutation(api.mission.ensurePartner, {})
+    await as.mutation(api.mission.savePartnerLogin, { env: "production", clientId: "DELTA", clientSecret: "s", username: "Mosharaf@x.com", password: "p" })
+    await as.mutation(api.mission.savePartnerLogin, { pathaoStoreId: 528868 })
+    // a mixed order whose other pair is in Dhaka also ships from Dhaka on the mission account
+    await as.mutation(api.stockCheck.addTestStock, { items: [{ variantId: loaferVar, locationId: dhaka, qty: 3 }] })
+    const mixed = await order(as, ctg, [{ variantId: knitVar, qty: 1 }, { variantId: loaferVar, qty: 1 }], "01711000011")
+    expect((await t.run((ctx) => ctx.db.get(mixed.orderId as Id<"orders">)))!).toMatchObject({ locationId: dhaka, deliveryPartnerId: mp })
+
+    const calls: { url: string; body: any; auth: string }[] = []
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      const body = init?.body ? JSON.parse(init.body) : null
+      calls.push({ url, body, auth: String(init?.headers?.Authorization ?? "") })
+      if (url.endsWith("/issue-token")) {
+        if (body.username !== "mosharaf@x.com") return new Response(JSON.stringify({ message: "The user credentials were incorrect" }), { status: 400 })
+        return new Response(JSON.stringify({ access_token: "tok-" + body.client_id, expires_in: 3600 }), { status: 200 })
+      }
+      if (url.endsWith("/aladdin/api/v1/orders")) return new Response(JSON.stringify({ data: { consignment_id: "DT" + calls.length, order_status: "Pending", delivery_fee: 60 } }), { status: 200 })
+      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+    })
+    for (const id of [early.orderId, mixed.orderId]) await as.mutation(api.orders.changeStatus, { ids: [id as Id<"orders">], to: "approved" })
+    const inv = async (id: any) => (await t.run((ctx) => ctx.db.get(id as Id<"orders">)))!.invoiceNo
+    await as.mutation(api.orders.fastAction, { codes: [`BB-${await inv(early.orderId)}`, `BB-${await inv(mixed.orderId)}`], to: "in_transit" })
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+
+    const booked = calls.filter((c) => c.url.endsWith("/aladdin/api/v1/orders"))
+    expect(booked).toHaveLength(2)
+    expect(booked.every((c) => c.body.store_id === 528868)).toBe(true)
+    // the main account is used only for address lookup (the same for every merchant), never to book or read mission parcels
+    expect(calls.filter((c) => c.auth.includes("tok-MAIN") && !c.url.includes("address-parser"))).toEqual([])
+    expect(booked.every((c) => c.auth === "Bearer tok-DELTA")).toBe(true)
+    for (const id of [early.orderId, mixed.orderId]) {
+      const o = (await t.run((ctx) => ctx.db.get(id as Id<"orders">)))!
+      expect(o.deliveryPartnerId).toBe(mp)
+      expect(o.consignmentId).toMatch(/^DT/)
+    }
+    // every mission parcel is on the mission account, so the page lists none as off it
+    const ov: any = await as.query(api.mission.overview, {})
+    expect(ov.offAccountCount).toBe(0)
   })
 
   it("no mission set up: orders are made exactly as before", async () => {

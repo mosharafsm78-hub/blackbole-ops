@@ -106,6 +106,16 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
             </div>
           </div>
         )}
+        {data.offAccountCount > 0 && (
+          <div className="mt-2 rounded-lg border border-tone-amber/40 bg-card p-3 text-sm">
+            <div className="mb-1 font-medium">{data.offAccountCount} mission {data.offAccountCount === 1 ? "order is" : "orders are"} not on the mission's Pathao account</div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {data.offAccount.map((o) => (
+                <Link key={o.id} to="/order" search={{ id: o.id }} className="text-tone-blue hover:underline">{o.invoice} · {o.why}</Link>
+              ))}
+            </div>
+          </div>
+        )}
         {data.now.bookFailed > 0 && (
           <p className="mt-2 text-sm text-tone-red">{data.now.bookFailed} mission {data.now.bookFailed === 1 ? "order" : "orders"} couldn't be booked on Pathao. Open Orders and filter by the error to retry.</p>
         )}

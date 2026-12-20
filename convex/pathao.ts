@@ -242,6 +242,8 @@ export const cancelParcel = action({
 export const bookOrder = internalAction({
   args: { orderId: v.id("orders") },
   handler: async (ctx, { orderId }) => {
+    // Operation Delta Force: a mission order from the mission warehouse always books on the mission's own Pathao account
+    await ctx.runMutation(internal.mission.accountForBooking, { orderId })
     const data = await ctx.runMutation(internal.orders.internalGet, { id: orderId })
     if (!data) return
     const { order, pathaoStoreId, partnerId } = data
@@ -935,6 +937,13 @@ export const startReturnBackfill = internalMutation({
   },
 })
 
+/** The Pathao accounts to look in: the main account, then partners with their own live login (first the given one). */
+async function accountsToSearch(ctx: any, first: Id<"deliveryPartners"> | null): Promise<(Id<"deliveryPartners"> | null)[]> {
+  const own: Id<"deliveryPartners">[] = await ctx.runQuery(internal.pathao.ownLoginPartners, {})
+  const list: (Id<"deliveryPartners"> | null)[] = [null, ...own]
+  return first && own.includes(first) ? [first, ...list.filter((x) => x !== first)] : list
+}
+
 /** Delivery partners that have their own live Pathao login (their parcels and payouts are on that account). */
 export const ownLoginPartners = internalQuery({
   args: {},
@@ -1054,8 +1063,13 @@ export const parcelsForOrder = action({
     await ctx.runQuery(internal.pathao.checkPerm, { perm: "orders.view" })
     const g = await ctx.runMutation(internal.orders.internalGet, { id: orderId })
     if (!g) return []
-    const res = await merchantGet(ctx, `${MB}/orders/all?receiver_phone=${encodeURIComponent(g.order.phone)}&transfer_status=4&archive=0&page=1&limit=20`)
-    const list: any[] = res.json?.data?.data ?? []
+    const list: any[] = []
+    for (const acct of await accountsToSearch(ctx, g.partnerId)) {
+      try {
+        const res = await merchantGet(ctx, `${MB}/orders/all?receiver_phone=${encodeURIComponent(g.order.phone)}&transfer_status=4&archive=0&page=1&limit=20`, acct)
+        list.push(...(res.json?.data?.data ?? []))
+      } catch (e) { if (acct === null) throw e }
+    }
     const used = await ctx.runQuery(internal.pathao.usedConsignments, { ids: list.map((p) => String(p.order_consignment_id)) })
     return list.map((p) => ({
       cid: String(p.order_consignment_id), mid: p.merchant_order_id ?? null, status: p.order_status ?? null, type: p.order_type ?? null,
@@ -1155,9 +1169,15 @@ export const findExchangeParcelsRun = internalAction({
           const r = await parcelGroupInner(ctx, id)
           done = r.linked
         } else {
+          const accts = await accountsToSearch(ctx, null)
           for (const c of fam.candidates.slice(0, 4)) {
-            const res = await merchantGet(ctx, `${MB}/orders/all?merchant_order_id=${encodeURIComponent(c.label)}&transfer_status=4&archive=0&page=1&limit=20`)
-            const list: any[] = res.json?.data?.data ?? []
+            const list: any[] = []
+            for (const acct of accts) {
+              try {
+                const res = await merchantGet(ctx, `${MB}/orders/all?merchant_order_id=${encodeURIComponent(c.label)}&transfer_status=4&archive=0&page=1&limit=20`, acct)
+                list.push(...(res.json?.data?.data ?? []))
+              } catch (e) { if (acct === null) throw e }
+            }
             const ex = list.map((p) => String(p.order_consignment_id ?? "")).filter((cid) => /^(EB|RE)/.test(cid))
             if (!ex.length) continue
             const used = await ctx.runQuery(internal.pathao.usedConsignments, { ids: ex })
@@ -1214,9 +1234,12 @@ async function parcelGroupInner(ctx: any, orderId: Id<"orders">): Promise<{ parc
     const fam = await ctx.runQuery(internal.pathao.orderFamily, { id: orderId })
     if (!fam) return { parcels: [], linked: false, candidates: [] }
     const seen = new Map<string, any>()
+    const accts = await accountsToSearch(ctx, null)
     for (const label of fam.labels) {
-      for (const archive of [0, 1]) {
-        const res = await merchantGet(ctx, `${MB}/orders/all?merchant_order_id=${encodeURIComponent(label)}&transfer_status=4&archive=${archive}&page=1&limit=20`)
+      for (const acct of accts) for (const archive of [0, 1]) {
+        let res: any
+        try { res = await merchantGet(ctx, `${MB}/orders/all?merchant_order_id=${encodeURIComponent(label)}&transfer_status=4&archive=${archive}&page=1&limit=20`, acct) }
+        catch (e) { if (acct === null) throw e; continue }
         for (const p of res.json?.data?.data ?? []) {
           const cid = String(p.order_consignment_id ?? "")
           if (!cid || seen.has(cid) || (p.merchant_order_id && p.merchant_order_id !== label)) continue

@@ -12,7 +12,7 @@
 //    and only finished orders count; orders still in progress are shown apart.
 import { v, ConvexError } from "convex/values"
 import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server"
-import { mutation } from "./functions"
+import { internalMutation, mutation } from "./functions"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
 import { currentStaff, getSetting, nextCounter, requirePerm, setSetting } from "./lib"
@@ -68,6 +68,38 @@ export async function missionMatch(ctx: QueryCtx, items: { variantId?: Id<"varia
   if (!any) return null
   return { cfg, route: all }
 }
+
+/** A mixed order (mission + other products) also ships from the mission warehouse when that warehouse has
+ *  every other pair free; otherwise it keeps its usual route, so no order waits for pairs that aren't there. */
+export async function otherPairsAtMission(ctx: QueryCtx, cfg: MissionCfg, items: { variantId?: Id<"variants">; qty: number }[]) {
+  if (!cfg.locationId) return false
+  const ids = new Set(cfg.productIds)
+  for (const i of items) {
+    if (!i.variantId) return false // an unlinked line: can't tell where it is
+    const vr = await ctx.db.get(i.variantId)
+    if (vr && ids.has(vr.productId as string)) continue
+    const st = await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", i.variantId!).eq("locationId", cfg.locationId as Id<"locations">)).unique()
+    if (!st || st.available < i.qty) return false
+  }
+  return true
+}
+
+/** Just before a parcel is booked (scan to In Transit, Push to Pathao, retry): a mission order shipping from the
+ *  mission warehouse always goes on the mission's own Pathao account, whatever courier it was given when it came in. */
+export const accountForBooking = internalMutation({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, { orderId }) => {
+    const o = await ctx.db.get(orderId)
+    if (!o || o.consignmentId || o.mission !== MISSION || o.isExchange || o.exchangeOfId || o.deliveryType === "pickup") return false
+    const cfg = await missionCfg(ctx)
+    if (!cfg?.active || !cfg.locationId || o.locationId !== cfg.locationId) return false
+    const mp = await readyPartner(ctx, cfg)
+    if (!mp || o.deliveryPartnerId === mp._id) return false
+    await ctx.db.patch(orderId, { deliveryPartnerId: mp._id, deliveryPartnerName: mp.name, courier: "pathao", updatedAt: Date.now() })
+    await ctx.db.insert("orderEvents", { orderId, type: "log", text: `${cfg.name}: booked on ${mp.name} (the mission's Pathao account)${o.deliveryPartnerName ? ` instead of ${o.deliveryPartnerName}` : ""}`, byName: "System", at: Date.now() })
+    return true
+  },
+})
 
 // ---------------- setup ----------------
 const cfgArgs = {
@@ -357,6 +389,16 @@ export const overview = query({
       }
     }
     overdue.sort((a, b) => b.waitingMin - a.waitingMin)
+    // mission orders that are not going (or did not go) on the mission's Pathao account
+    const offAccount: { id: Id<"orders">; invoice: string; why: string }[] = []
+    if (cfg.partnerId) {
+      for (const o of orders) {
+        if (o.status === "cancelled" || o.deliveryType === "pickup" || o.isExchange) continue
+        const label = o.invoiceCode ?? `BB-${o.invoiceNo}`
+        if (o.consignmentId && o.deliveryPartnerId !== cfg.partnerId) offAccount.push({ id: o._id, invoice: label, why: `booked on ${o.deliveryPartnerName ?? "another account"}` })
+        else if (!o.consignmentId && o.locationId !== cfg.locationId) offAccount.push({ id: o._id, invoice: label, why: "set to ship from another warehouse" })
+      }
+    }
     const t = days.get(today) ?? day(today)
 
     // stock of the mission's products at the mission warehouse
@@ -404,6 +446,7 @@ export const overview = query({
       },
       rule: { ...rule, avgMinutes: rule.handled ? Math.round((rule.minutesSum / rule.handled) * 10) / 10 : null },
       overdue: overdue.slice(0, 8), overdueCount: overdue.length,
+      offAccount: offAccount.slice(0, 10), offAccountCount: offAccount.length,
       totals: {
         orders: orders.length, pairs: orders.reduce((x, o) => x + pairsOf(o), 0), value: orders.reduce((x, o) => x + o.total, 0),
         confirmed: orders.filter((o) => o.approvedAt).length, cancelled, delivered, returned, inTransit,

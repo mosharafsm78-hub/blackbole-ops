@@ -16,7 +16,7 @@ import {
   hasPreOrderItem, moveOrderStock, preOrderOrigin, nextCounter, notify, pathaoBookAt, requirePerm,
 } from "./lib"
 import { variantPhoto } from "./lib"
-import { MISSION, missionMatch, readyPartner } from "./mission"
+import { MISSION, missionMatch, otherPairsAtMission, readyPartner } from "./mission"
 import {
   ACCOUNTABILITY_ROUTING, CSAT_FOLLOWUP_OUTCOMES, HOLD_CHIPS, holdBucket, EXCHANGE_SUBS, STATUS_BUCKET, STATUS_LABEL, STATUS_TABS, TRANSITIONS, canTransition, hasPerm, isRealReason, moveKey, returnReasonMissing, normalizePhone, orderTotals,
   type OrderStatus,
@@ -116,7 +116,7 @@ export async function insertOrder(ctx: MutationCtx, o: NewOrder, byName: string,
   // Operation Delta Force: an order of only mission products ships from the mission warehouse on the mission's Pathao
   const mission = o.isExchange || o.exchangeOfId ? null : await missionMatch(ctx, o.items)
   let missionNote: string | null = null
-  if (mission?.route && o.deliveryType !== "pickup" && mission.cfg.locationId) {
+  if (mission && o.deliveryType !== "pickup" && mission.cfg.locationId && (mission.route || (await otherPairsAtMission(ctx, mission.cfg, o.items)))) {
     const given = o.locationId ? await ctx.db.get(o.locationId) : null
     if (!given?.noCourier) {
       const mp = await readyPartner(ctx, mission.cfg)
@@ -1085,7 +1085,7 @@ export const update = mutation({
     // Warehouse changed and no courier picked: use the courier linked to the new warehouse (was: kept the old warehouse's Pathao store)
     // Operation Delta Force: a mission order moved to the mission warehouse goes on the mission's Pathao account
     const mission = order.isExchange || order.exchangeOfId ? null : await missionMatch(ctx, items, order.createdAt)
-    const missionPartner = mission?.route && a.locationId === mission.cfg.locationId ? await readyPartner(ctx, mission.cfg) : null
+    const missionPartner = mission && a.locationId === mission.cfg.locationId ? await readyPartner(ctx, mission.cfg) : null
     const partner = noCourier ? null : a.deliveryPartnerId ? await ctx.db.get(a.deliveryPartnerId)
       : locationChanged ? (missionPartner ?? await partnerForLocation(ctx, a.locationId, !!order.isExchange)) : null
     const t = orderTotals(items, a.discount, a.deliveryFee, order.paidAmount)
