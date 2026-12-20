@@ -170,6 +170,22 @@ describe("Operation Delta Force", () => {
     expect(ov.offAccountCount).toBe(0)
   })
 
+  it("relocate moves stock (fake pairs stay fake) and open orders to the mission warehouse, totals unchanged", async () => {
+    const { t, as, ctg, dhaka, knitVar, knitProduct } = await setup()
+    await as.mutation(api.stockCheck.addTestStock, { items: [{ variantId: knitVar, locationId: ctg, qty: 6 }] })
+    const a = await order(as, ctg, [{ variantId: knitVar, qty: 2 }], "01711000030")
+    await as.mutation(api.orders.changeStatus, { ids: [a.orderId as Id<"orders">], to: "approved" })
+    const before = await t.run((ctx) => ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", knitVar).eq("locationId", ctg)).unique())
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: today() })
+    const r = await as.mutation(api.mission.relocateToMission, {})
+    expect(r.orders).toHaveLength(1)
+    const rows = await t.run((ctx) => ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", knitVar)).collect())
+    const c = rows.find((x) => x.locationId === ctg)!, d = rows.find((x) => x.locationId === dhaka)!
+    expect({ a: c.available, p: c.processing, v: c.virtual ?? 0 }).toEqual({ a: 0, p: 0, v: 0 })
+    expect({ a: d.available, p: d.processing, v: d.virtual ?? 0 }).toEqual({ a: before!.available, p: before!.processing, v: before!.virtual ?? 0 })
+    expect((await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!.locationId).toBe(dhaka)
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }])

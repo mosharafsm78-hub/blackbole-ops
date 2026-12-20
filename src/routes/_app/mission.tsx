@@ -268,6 +268,45 @@ function MoveButton({ ids }: { ids: Id<"orders">[] }) {
   )
 }
 
+function MetaSpend({ m, products, names }: { m: any; products: Record<string, any>; names: Record<string, string> }) {
+  const nm = (id: string) => id === "other" ? "Other products in mixed orders" : (names[id] ?? "Removed product").replace(/^BlackBole\s+/i, "")
+  const assumed = (m.accounts as any[]).filter((a) => a.rateAssumed)
+  return (
+    <div className="mt-4">
+      <h3 className="mb-2 text-sm font-semibold">Meta spend on mission orders</h3>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="Meta spend" value={taka(m.total)} hint={`${m.orders} orders · ${taka(m.onCampaign)} from their own campaigns`} />
+        <Stat label="Cost per order" value={m.perOrder == null ? "—" : taka(m.perOrder)} />
+        <Stat label="Cost per delivered pair" value={m.perDeliveredPair == null ? "—" : taka(m.perDeliveredPair)} hint={`${m.deliveredPairs} pairs delivered`} />
+        <Stat label="Not traced to a campaign" value={taka(m.shared)} hint="Share of the day's spend no order link pointed to" />
+      </div>
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        <MiniTable title="By day" head={["Day", "Orders", "Meta", "Per order"]} rows={(m.days as any[]).map((d) => [dayName(d.day), d.orders, taka(d.meta), d.orders ? taka(d.meta / d.orders) : "—"])} />
+        <MiniTable title="By product" head={["Product", "Orders", "Meta", "Per order"]} rows={Object.entries(products).map(([id, x]: [string, any]) => [nm(id), x.orders, taka(x.metaAll), x.orders ? taka(x.metaAll / x.orders) : "—"])} />
+        <MiniTable title="By campaign" head={["Campaign", "Orders", "Meta"]} rows={(m.campaigns as any[]).map((c) => [c.name, c.orders || "—", taka(c.meta)])} />
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Real spend Ops read from Meta{m.syncedAt ? ` at ${dateTime(m.syncedAt)}` : ""}, shared between orders the same way as the Profit page.
+        {assumed.length ? ` ${assumed.map((a) => `${a.name} bills in ${a.currency}, turned into taka at ৳${a.rate} (set in Settings → Meta Ads)`).join("; ")}.` : ""}
+      </p>
+    </div>
+  )
+}
+
+function MiniTable({ title, head, rows }: { title: string; head: string[]; rows: React.ReactNode[][] }) {
+  return (
+    <div className="rounded-lg border bg-card p-3">
+      <div className="mb-1 text-xs font-semibold">{title}</div>
+      {rows.length === 0 ? <p className="text-sm text-muted-foreground">Nothing yet.</p> : (
+        <table className="w-full text-sm tabular-nums">
+          <thead className="text-left text-xs text-muted-foreground"><tr>{head.map((h, i) => <th key={h} className={cn("py-1 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr></thead>
+          <tbody className="divide-y">{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={cn("py-1", j > 0 && "text-right")}>{c}</td>)}</tr>)}</tbody>
+        </table>
+      )}
+    </div>
+  )
+}
+
 function Profit({ names }: { names: Record<string, string> }) {
   const run = useAction(api.mission.profit)
   const [p, setP] = useState<any>(undefined)
@@ -314,9 +353,30 @@ function Profit({ names }: { names: Record<string, string> }) {
                     </tr>
                   ))}
                 </tbody>
+                <tfoot className="border-t bg-muted/30 font-medium">
+                  {(() => {
+                    const xs = Object.values(p.products as Record<string, any>)
+                    const sum = (k: string) => xs.reduce((t, x) => t + (x[k] ?? 0), 0)
+                    const profit = sum("profit")
+                    return (
+                      <tr>
+                        <td className="p-2">All mission orders</td>
+                        <td className="p-2 text-right">{p.delivered}</td>
+                        <td className="p-2 text-right">{p.returned}</td>
+                        <td className="p-2 text-right">{taka(sum("revenue"))}</td>
+                        <td className="p-2 text-right">{taka(sum("productCost"))}</td>
+                        <td className="p-2 text-right">{taka(sum("pathao"))}</td>
+                        <td className="p-2 text-right">{taka(sum("packaging"))}</td>
+                        <td className="p-2 text-right">{taka(sum("meta"))}</td>
+                        <td className={cn("p-2 text-right", profit < 0 ? "text-tone-red" : "text-tone-green")}>{taka(profit)}</td>
+                      </tr>
+                    )
+                  })()}
+                </tfoot>
               </table>
             </div>
           )}
+          {p.metaSpend && <MetaSpend m={p.metaSpend} products={p.products} names={names} />}
         </>
       )}
     </section>

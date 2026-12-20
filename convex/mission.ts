@@ -15,7 +15,7 @@ import { action, internalQuery, query, type MutationCtx, type QueryCtx } from ".
 import { internalMutation, mutation } from "./functions"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
-import { currentStaff, defaultPartner, getSetting, moveOrderStock, nextCounter, requirePerm, setSetting } from "./lib"
+import { bumpStock, currentStaff, defaultPartner, getSetting, getStockRow, moveOrderStock, nextCounter, requirePerm, setSetting } from "./lib"
 import { hasPerm, STATUS_BUCKET, type OrderStatus } from "./rules"
 import { variantLabel } from "./variantLabel"
 import { buildProfit } from "./profit"
@@ -257,6 +257,60 @@ export const moveToMission = mutation({
       moved.push(label)
     }
     return { moved, skipped }
+  },
+})
+
+/** Emon's "change this product location to Dhaka" (20 Dec): every warehouse's stock of the mission products moves to
+ *  the mission warehouse as it is (available and fake pairs together, nothing turned real), and the open mission orders
+ *  that aren't booked yet move with it. Outlets and exchange warehouses are left alone. */
+export const relocateToMission = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requirePerm(ctx, "inventory.receive")
+    const cfg = await missionCfg(ctx)
+    if (!cfg?.locationId) throw new ConvexError("Set up the mission first")
+    const dest = cfg.locationId as Id<"locations">
+    const destLoc = await ctx.db.get(dest)
+    const mp = await readyPartner(ctx, cfg)
+    // 1. orders (their reserved pairs come along)
+    const editable = ["pending", "on_hold", "approved", "processing", "pre_order", "pre_order_bd", "ready_to_ship"]
+    const orders: string[] = []
+    for (const o of await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION)).collect()) {
+      if (o.deletedAt || o.consignmentId || o.isExchange || o.deliveryType === "pickup" || !editable.includes(o.status)) continue
+      if (o.locationId === dest && (!mp || o.deliveryPartnerId === mp._id)) continue
+      const from = await ctx.db.get(o.locationId)
+      if (from?.isOutlet || from?.noCourier) continue
+      const reserved = STATUS_BUCKET[o.status as OrderStatus] !== "available"
+      if (reserved) await moveOrderStock(ctx, o, o.status as OrderStatus, "pending", me.staff.name)
+      const partner = mp ?? (await defaultPartner(ctx, dest))
+      await ctx.db.patch(o._id, { locationId: dest, deliveryPartnerId: partner?._id, deliveryPartnerName: partner?.name, courier: partner?.provider === "pathao" ? "pathao" : o.courier, updatedAt: Date.now() })
+      if (reserved) await moveOrderStock(ctx, (await ctx.db.get(o._id))!, "pending", o.status as OrderStatus, me.staff.name)
+      await ctx.db.insert("orderEvents", { orderId: o._id, type: "log", text: `${cfg.name}: moved to ${destLoc?.name ?? "the mission warehouse"}${partner ? ` on ${partner.name}` : ""}`, byName: me.staff.name, at: Date.now() })
+      orders.push(o.invoiceCode ?? `BB-${o.invoiceNo}`)
+    }
+    // 2. stock: available and fake pairs move together
+    const moved: { sku: string; from: string; available: number; fake: number }[] = []
+    for (const pid of cfg.productIds) {
+      for (const vr of await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", pid as Id<"products">)).collect()) {
+        for (const row of await ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", vr._id)).collect()) {
+          if (row.locationId === dest) continue
+          const loc = await ctx.db.get(row.locationId)
+          if (!loc || loc.isOutlet || loc.noCourier) continue
+          const avail = row.available, fake = row.virtual ?? 0
+          if (!avail && !fake) continue
+          const reason = `${cfg.name}: moved to ${destLoc?.name ?? "the mission warehouse"}`
+          await bumpStock(ctx, { variantId: vr._id, locationId: row.locationId, bucket: "available", change: -avail, reason, byName: me.staff.name, note: fake ? `${fake} fake` : undefined })
+          await bumpStock(ctx, { variantId: vr._id, locationId: dest, bucket: "available", change: avail, reason: `${cfg.name}: moved from ${loc.name}`, byName: me.staff.name, note: fake ? `${fake} fake` : undefined })
+          if (fake) {
+            await ctx.db.patch(row._id, { virtual: 0 })
+            const d = await getStockRow(ctx, vr._id, dest)
+            await ctx.db.patch(d._id, { virtual: (d.virtual ?? 0) + fake })
+          }
+          moved.push({ sku: vr.sku, from: loc.name, available: avail, fake })
+        }
+      }
+    }
+    return { orders, moved }
   },
 })
 
@@ -509,9 +563,9 @@ export const missionLines = internalQuery({
     const cfg = await missionCfg(ctx)
     const pOf = new Map<string, string>()
     for (const pid of cfg?.productIds ?? []) for (const vr of await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", pid as Id<"products">)).collect()) pOf.set(vr._id as string, pid)
-    const out: { id: string; lines: { p: string; value: number }[] }[] = []
+    const out: { id: string; lines: { p: string; value: number; qty: number }[] }[] = []
     for (const o of await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION).gte("createdAt", from)).collect()) {
-      out.push({ id: o._id as string, lines: o.items.map((i) => ({ p: (i.variantId && pOf.get(i.variantId as string)) || "other", value: i.price * i.qty - i.discount })) })
+      out.push({ id: o._id as string, lines: o.items.map((i) => ({ p: (i.variantId && pOf.get(i.variantId as string)) || "other", value: i.price * i.qty - i.discount, qty: i.qty })) })
     }
     return out
   },
@@ -541,10 +595,42 @@ export function sumMission(report: any, ids: Set<string>) {
   }
 }
 
+/** Meta spend on the mission's orders, the Profit page's way: the spend of the campaign in an order's link, shared by
+ *  that campaign's orders that day, plus a share of the day's spend that no order could be traced to. */
+export function missionMeta(report: any, ids: Set<string>, lines: { id: string; lines: { p: string; value: number; qty?: number }[] }[]) {
+  const rows = (report.orders as any[]).filter((r) => ids.has(r.id))
+  const r2 = (n: number) => Math.round(n * 100) / 100
+  const total = rows.reduce((t, r) => t + (r.meta ?? 0), 0)
+  const onCampaign = rows.reduce((t, r) => t + (r.campaignMeta ?? 0), 0)
+  const days = new Map<string, { orders: number; meta: number }>()
+  const camps = new Map<string, { orders: number; meta: number }>()
+  for (const r of rows) {
+    const d = bdDay(r.createdAt)
+    const x = days.get(d) ?? { orders: 0, meta: 0 }; x.orders++; x.meta += r.meta ?? 0; days.set(d, x)
+    const k = r.campaign ?? "Not traced to a campaign (share of the day's untraced spend)"
+    const c = camps.get(k) ?? { orders: 0, meta: 0 }; c.orders++; c.meta += k === r.campaign ? (r.campaignMeta ?? 0) : (r.meta ?? 0); camps.set(k, c)
+    if (r.campaign && (r.meta ?? 0) - (r.campaignMeta ?? 0) > 0.005) {
+      const u = "Not traced to a campaign (share of the day's untraced spend)"
+      const cu = camps.get(u) ?? { orders: 0, meta: 0 }; cu.meta += r.meta - r.campaignMeta; camps.set(u, cu)
+    }
+  }
+  const delivered = new Set(rows.filter((r) => r.outcome === "delivered").map((r) => r.id))
+  const deliveredPairs = lines.filter((l) => delivered.has(l.id)).reduce((t, l) => t + l.lines.reduce((x, y) => x + (y.p !== "other" ? y.qty ?? 0 : 0), 0), 0)
+  const accounts = ((report.sync?.accounts ?? []) as any[]).map((a) => ({ name: a.name, currency: a.currency, rate: a.rate, rateAssumed: !!a.rateAssumed, error: a.error ?? null }))
+  return {
+    total: r2(total), onCampaign: r2(onCampaign), shared: r2(total - onCampaign), orders: rows.length,
+    perOrder: rows.length ? r2(total / rows.length) : null,
+    deliveredPairs, perDeliveredPair: deliveredPairs ? r2(total / deliveredPairs) : null,
+    days: [...days.entries()].map(([day, x]) => ({ day, orders: x.orders, meta: r2(x.meta) })).sort((a, b) => b.day.localeCompare(a.day)),
+    campaigns: [...camps.entries()].map(([name, x]) => ({ name, orders: x.orders, meta: r2(x.meta) })).sort((a, b) => b.meta - a.meta),
+    syncedAt: report.sync?.at ?? null, accounts,
+  }
+}
+
 /** Profit split by product: each finished order's money shared between its products by value (as the Profit page does). */
-export function byProduct(report: any, lines: { id: string; lines: { p: string; value: number }[] }[]) {
+export function byProduct(report: any, lines: { id: string; lines: { p: string; value: number; qty?: number }[] }[]) {
   const rowOf = new Map((report.orders as any[]).map((r) => [r.id, r]))
-  const out: Record<string, { delivered: number; returned: number; cancelled: number; revenue: number; productCost: number; pathao: number; packaging: number; meta: number; profit: number; heldMeta: number }> = {}
+  const out: Record<string, { delivered: number; returned: number; cancelled: number; revenue: number; productCost: number; pathao: number; packaging: number; meta: number; profit: number; heldMeta: number; metaAll: number; orders: number; deliveredPairs: number }> = {}
   for (const o of lines) {
     const r = rowOf.get(o.id)
     if (!r) continue
@@ -552,14 +638,18 @@ export function byProduct(report: any, lines: { id: string; lines: { p: string; 
     const seen = new Set<string>()
     for (const l of o.lines) {
       const share = l.value / total
-      const x = (out[l.p] ??= { delivered: 0, returned: 0, cancelled: 0, revenue: 0, productCost: 0, pathao: 0, packaging: 0, meta: 0, profit: 0, heldMeta: 0 })
+      const x = (out[l.p] ??= { delivered: 0, returned: 0, cancelled: 0, revenue: 0, productCost: 0, pathao: 0, packaging: 0, meta: 0, profit: 0, heldMeta: 0, metaAll: 0, orders: 0, deliveredPairs: 0 })
+      x.metaAll += r.meta * share
+      const first = !seen.has(l.p)
+      if (first) { seen.add(l.p); x.orders++ }
+      if (r.outcome === "delivered") x.deliveredPairs += l.qty ?? 0
       if (r.outcome === "open") { x.heldMeta += r.meta * share; continue }
-      if (!seen.has(l.p)) { seen.add(l.p); if (r.outcome in x) (x as any)[r.outcome]++ }
+      if (first && r.outcome in x) (x as any)[r.outcome]++
       x.revenue += r.revenue * share; x.productCost += r.cogs * share; x.pathao += r.courier * share; x.packaging += r.packaging * share
       x.meta += r.meta * share; x.profit += (r.profit ?? 0) * share
     }
   }
-  for (const k of Object.keys(out)) for (const f of ["revenue", "productCost", "pathao", "packaging", "meta", "profit", "heldMeta"] as const) out[k][f] = Math.round(out[k][f])
+  for (const k of Object.keys(out)) for (const f of ["revenue", "productCost", "pathao", "packaging", "meta", "profit", "heldMeta", "metaAll"] as const) out[k][f] = Math.round(out[k][f])
   return out
 }
 
@@ -571,11 +661,17 @@ export const profit = action({
     if (!cfg) return null
     const from = dayStart(cfg.startDay)
     const to = cfg.endDay ? Math.min(Date.now(), dayStart(cfg.endDay) + 86400000 - 1) : Date.now()
-    return await cached(ctx, `mission:profit:${cfg.startDay}:${cfg.endDay ?? ""}`, 3 * MIN, async () => {
+    return await cached(ctx, `mission:profit:${cfg.startDay}:${cfg.endDay ?? ""}:${cfg.productIds.join(",")}`, 3 * MIN, async () => {
       const ids = new Set<string>(await ctx.runQuery(internal.mission.missionIds, { from }))
       const lines = await ctx.runQuery(internal.mission.missionLines, { from })
       const report = await buildProfit(ctx, from, to, { allRows: true })
-      return { ...sumMission(report, ids), products: byProduct(report, lines), builtAt: Date.now() }
+      const products = byProduct(report, lines)
+      const zero = { delivered: 0, returned: 0, cancelled: 0, revenue: 0, productCost: 0, pathao: 0, packaging: 0, meta: 0, profit: 0, heldMeta: 0, metaAll: 0, orders: 0, deliveredPairs: 0 }
+      // every mission product is listed, in the mission's order, even before it has a finished order
+      const ordered: Record<string, typeof zero> = {}
+      for (const pid of cfg.productIds) ordered[pid] = products[pid] ?? { ...zero }
+      if (products.other) ordered.other = products.other
+      return { ...sumMission(report, ids), products: ordered, metaSpend: missionMeta(report, ids, lines), builtAt: Date.now() }
     })
   },
 })
