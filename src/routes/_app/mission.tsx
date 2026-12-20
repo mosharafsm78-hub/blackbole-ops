@@ -296,7 +296,7 @@ function MetaSpend({ m, products, names }: { m: any; products: Record<string, an
       )}
       <p className="mt-2 text-xs text-muted-foreground">
         Real spend Ops read from Meta{m.syncedAt ? ` at ${dateTime(m.syncedAt)}` : ""}, shared between orders the same way as the Profit page.
-        {assumed.length ? ` ${assumed.map((a) => `${a.name} bills in ${a.currency}, turned into taka at ৳${a.rate} (set in Settings → Meta Ads)`).join("; ")}.` : ""}
+        {assumed.length ? ` ${assumed.map((a) => `${a.name} bills in ${a.currency}; Ops turns it into taka at an assumed ৳${a.rate} per ${a.currency} because no rate is saved in Settings → Meta Ads`).join("; ")}.` : ""}
       </p>
     </div>
   )

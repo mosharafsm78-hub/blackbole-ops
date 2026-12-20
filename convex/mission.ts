@@ -388,7 +388,9 @@ export const overview = query({
     // the 5-minute rule: orders made 10 AM – midnight, confirmed (or cancelled) within 5 minutes
     const rule = { orders: 0, within5: 0, late: 0, open: 0, minutesSum: 0, handled: 0 }
     const overdue: { id: Id<"orders">; invoice: string; customer: string; waitingMin: number }[] = []
-    const handledAt = (o: Doc<"orders">) => o.approvedAt ?? (o.status === "cancelled" ? o.statusChangedAt : undefined)
+    // confirmed = the team approved it (an order typed in already approved never passes Pending, so it has no approvedAt)
+    const isConfirmed = (o: Doc<"orders">) => !!o.approvedAt || !(WAITING.has(o.status) || o.status === "cancelled")
+    const handledAt = (o: Doc<"orders">) => o.approvedAt ?? (o.status === "cancelled" ? o.statusChangedAt : isConfirmed(o) ? o.createdAt : undefined)
 
     // per product, per size (pairs), cancel reasons, today hour by hour
     const prodOfVar = new Map<string, string>()
@@ -400,7 +402,7 @@ export const overview = query({
     const hours = Array.from({ length: 24 }, (_, h) => ({ hour: h, orders: 0, confirmed: 0, within5: 0, cancelled: 0 }))
     const addTo = (c: Cnt, o: Doc<"orders">, pairs: number, value: number) => {
       c.orders++; c.pairs += pairs; c.value += value
-      if (o.approvedAt) c.confirmed++
+      if (isConfirmed(o)) c.confirmed++
       if (WAITING.has(o.status)) c.waiting++
       if (o.status === "cancelled") c.cancelled++
       if (TO_PACK.has(o.status)) c.toPack++
@@ -435,14 +437,14 @@ export const overview = query({
       if (isToday) {
         const hr = hours[bdHour(o.createdAt)]
         hr.orders++
-        if (o.approvedAt) hr.confirmed++
+        if (isConfirmed(o)) hr.confirmed++
         if (o.status === "cancelled") hr.cancelled++
         const h = handledAt(o)
         if (h && h - o.createdAt <= 5 * MIN) hr.within5++
       }
       const d = day(bdDay(o.createdAt))
       d.orders++; d.pairs += pairsOf(o); d.value += o.total
-      if (o.approvedAt) d.confirmed++
+      if (isConfirmed(o)) d.confirmed++
       if (o.status === "cancelled") { d.cancelled++; cancelled++ }
       if (WAITING.has(o.status)) { d.waiting++; waitingNow++ }
       if (o.shippedAt || o.consignmentId) d.shipped++
@@ -537,7 +539,7 @@ export const overview = query({
       movable: offAccount.filter((x) => x.why.startsWith("set to ship from")).map((x) => x.id),
       totals: {
         orders: orders.length, pairs: orders.reduce((x, o) => x + pairsOf(o), 0), value: orders.reduce((x, o) => x + o.total, 0),
-        confirmed: orders.filter((o) => o.approvedAt).length, cancelled, delivered, returned, inTransit,
+        confirmed: orders.filter(isConfirmed).length, cancelled, delivered, returned, inTransit,
         deliveryRate: finished ? Math.round((delivered / finished) * 1000) / 10 : null,
         deliveredValue, codCollected, payout, paidParcels, pathaoFee,
       },
