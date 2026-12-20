@@ -108,7 +108,10 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
         )}
         {data.offAccountCount > 0 && (
           <div className="mt-2 rounded-lg border border-tone-amber/40 bg-card p-3 text-sm">
-            <div className="mb-1 font-medium">{data.offAccountCount} mission {data.offAccountCount === 1 ? "order is" : "orders are"} not on the mission's Pathao account</div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">{data.offAccountCount} mission {data.offAccountCount === 1 ? "order is" : "orders are"} not on the mission's Pathao account</span>
+              {data.movable.length > 0 && <MoveButton ids={data.movable} />}
+            </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1">
               {data.offAccount.map((o) => (
                 <Link key={o.id} to="/order" search={{ id: o.id }} className="text-tone-blue hover:underline">{o.invoice} · {o.why}</Link>
@@ -248,6 +251,20 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
         </div>
       </section>
     </>
+  )
+}
+
+function MoveButton({ ids }: { ids: Id<"orders">[] }) {
+  const move = useMutation(api.mission.moveToMission)
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button size="sm" disabled={busy} onClick={async () => {
+      setBusy(true)
+      try {
+        const r = await move({ ids })
+        toast.success(`${r.moved.length} ${r.moved.length === 1 ? "order" : "orders"} now ship from Dhaka on the mission's Pathao account${r.skipped.length ? ` · ${r.skipped.length} left as they are (already booked or not editable)` : ""}`)
+      } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
+    }}>{busy ? "Moving…" : `Ship ${ids.length === 1 ? "it" : `these ${ids.length}`} from Dhaka`}</Button>
   )
 }
 

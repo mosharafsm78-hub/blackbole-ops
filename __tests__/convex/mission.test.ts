@@ -147,6 +147,29 @@ describe("Operation Delta Force", () => {
     expect(ov.offAccountCount).toBe(0)
   })
 
+  it("Ship from Dhaka moves earlier mission orders and their reserved pairs to the mission warehouse", async () => {
+    const { t, as, ctg, dhaka, knitVar, knitProduct } = await setup()
+    await as.mutation(api.stockCheck.addTestStock, { items: [{ variantId: knitVar, locationId: ctg, qty: 5 }] })
+    const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000020") // before the mission existed
+    await as.mutation(api.orders.changeStatus, { ids: [a.orderId as Id<"orders">], to: "approved" })
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: today() })
+    const mp = await as.mutation(api.mission.ensurePartner, {})
+    await as.mutation(api.mission.savePartnerLogin, { env: "production", clientId: "c", clientSecret: "s", username: "u@x.com", password: "p" })
+    await as.mutation(api.mission.savePartnerLogin, { pathaoStoreId: 528868 })
+    let ov: any = await as.query(api.mission.overview, {})
+    expect(ov.totals.orders).toBe(1)
+    expect(ov.movable).toEqual([a.orderId])
+    const r = await as.mutation(api.mission.moveToMission, { ids: ov.movable })
+    expect(r.moved).toHaveLength(1)
+    const o = (await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!
+    expect(o).toMatchObject({ locationId: dhaka, deliveryPartnerId: mp, status: "approved" })
+    const stock = await t.run((ctx) => ctx.db.query("stock").withIndex("by_variant", (q) => q.eq("variantId", knitVar)).collect())
+    expect(stock.find((x) => x.locationId === ctg)).toMatchObject({ processing: 0 })
+    expect(stock.find((x) => x.locationId === dhaka)).toMatchObject({ processing: 1 })
+    ov = await as.query(api.mission.overview, {})
+    expect(ov.offAccountCount).toBe(0)
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }])

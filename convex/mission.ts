@@ -15,8 +15,8 @@ import { action, internalQuery, query, type MutationCtx, type QueryCtx } from ".
 import { internalMutation, mutation } from "./functions"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
-import { currentStaff, getSetting, nextCounter, requirePerm, setSetting } from "./lib"
-import { hasPerm } from "./rules"
+import { currentStaff, defaultPartner, getSetting, moveOrderStock, nextCounter, requirePerm, setSetting } from "./lib"
+import { hasPerm, STATUS_BUCKET, type OrderStatus } from "./rules"
 import { variantLabel } from "./variantLabel"
 import { buildProfit } from "./profit"
 import { cached } from "./dashboard"
@@ -224,6 +224,39 @@ export const savePartnerLogin = mutation({
     // a new login must get a fresh Pathao token
     if (loginChanged) await setSetting(ctx, `pathaoToken:${p._id}`, null)
     return { complete }
+  },
+})
+
+/** "Ship from Dhaka" on the page: the team moves mission orders that aren't booked yet to the mission warehouse and
+ *  the mission's Pathao account. Their pairs move with them (reserved at the new warehouse instead of the old one). */
+export const moveToMission = mutation({
+  args: { ids: v.array(v.id("orders")) },
+  handler: async (ctx, { ids }) => {
+    const me = await requirePerm(ctx, "orders.edit")
+    const cfg = await missionCfg(ctx)
+    if (!cfg?.locationId) throw new ConvexError("Set up the mission first")
+    const loc = await ctx.db.get(cfg.locationId as Id<"locations">)
+    const mp = await readyPartner(ctx, cfg)
+    const editable = ["pending", "on_hold", "approved", "processing", "pre_order", "pre_order_bd", "ready_to_ship"]
+    const moved: string[] = [], skipped: string[] = []
+    for (const id of ids) {
+      const o = await ctx.db.get(id)
+      if (!o) continue
+      const label = o.invoiceCode ?? `BB-${o.invoiceNo}`
+      if (o.mission !== MISSION || o.consignmentId || o.isExchange || o.deliveryType === "pickup" || !editable.includes(o.status)) { skipped.push(label); continue }
+      if (o.locationId === cfg.locationId && (!mp || o.deliveryPartnerId === mp._id)) continue
+      const reserved = STATUS_BUCKET[o.status as OrderStatus] !== "available"
+      if (reserved) await moveOrderStock(ctx, o, o.status as OrderStatus, "pending", me.staff.name)
+      const partner = mp ?? (await defaultPartner(ctx, cfg.locationId as Id<"locations">))
+      await ctx.db.patch(id, {
+        locationId: cfg.locationId as Id<"locations">, deliveryPartnerId: partner?._id, deliveryPartnerName: partner?.name,
+        courier: partner?.provider === "pathao" ? "pathao" : o.courier, updatedAt: Date.now(),
+      })
+      if (reserved) await moveOrderStock(ctx, (await ctx.db.get(id))!, "pending", o.status as OrderStatus, me.staff.name)
+      await ctx.db.insert("orderEvents", { orderId: id, type: "log", text: `${cfg.name}: moved to ${loc?.name ?? "the mission warehouse"}${partner ? ` on ${partner.name}` : ""}`, byName: me.staff.name, at: Date.now() })
+      moved.push(label)
+    }
+    return { moved, skipped }
   },
 })
 
@@ -446,7 +479,8 @@ export const overview = query({
       },
       rule: { ...rule, avgMinutes: rule.handled ? Math.round((rule.minutesSum / rule.handled) * 10) / 10 : null },
       overdue: overdue.slice(0, 8), overdueCount: overdue.length,
-      offAccount: offAccount.slice(0, 10), offAccountCount: offAccount.length,
+      offAccount: offAccount.slice(0, 30), offAccountCount: offAccount.length,
+      movable: offAccount.filter((x) => x.why.startsWith("set to ship from")).map((x) => x.id),
       totals: {
         orders: orders.length, pairs: orders.reduce((x, o) => x + pairsOf(o), 0), value: orders.reduce((x, o) => x + o.total, 0),
         confirmed: orders.filter((o) => o.approvedAt).length, cancelled, delivered, returned, inTransit,
