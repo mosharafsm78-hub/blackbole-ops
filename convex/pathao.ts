@@ -66,14 +66,21 @@ async function http(ctx: any, url: string, init: { method: string; headers: Reco
   return { ok: r.status >= 200 && r.status < 300, status: r.status, json }
 }
 async function issueToken(ctx: any, creds: Creds, key: string): Promise<Token> {
-  const res = await http(ctx, `${BASE[creds.env]}/aladdin/api/v1/issue-token`, {
+  const login = (username: string) => http(ctx, `${BASE[creds.env]}/aladdin/api/v1/issue-token`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
-      client_id: creds.clientId, client_secret: creds.clientSecret,
-      username: creds.username, password: creds.password, grant_type: "password",
+      client_id: String(creds.clientId).trim(), client_secret: String(creds.clientSecret).trim(),
+      username: String(username).trim(), password: creds.password, grant_type: "password",
     }),
   })
+  let res = await login(creds.username)
+  // Pathao matches the login email exactly: "Mosharaf@…" is refused where "mosharaf@…" works. Try it in small letters once.
+  const lower = String(creds.username).trim().toLowerCase()
+  if (!res.json?.access_token && lower !== String(creds.username).trim() && lower.includes("@")) {
+    const again = await login(lower)
+    if (again.json?.access_token) res = again
+  }
   const json: any = res.json
   if (!res.ok || !json.access_token) {
     throw new ConvexError(`Pathao login failed: ${json.message ?? res.status}`)
