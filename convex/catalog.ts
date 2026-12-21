@@ -829,6 +829,23 @@ export const renameColourBySku = internalMutation({
   },
 })
 
+/** One-time: Shopify changed a product's URL handle (same SKUs). Gives the Ops product the same handle so links to the
+ *  new address find it. Does nothing if another live product already uses that handle. */
+export const setHandleBySku = internalMutation({
+  args: { sku: v.string(), handle: v.string() },
+  handler: async (ctx, a) => {
+    const vr = await ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", a.sku.trim().toUpperCase())).first()
+    const p = vr ? await ctx.db.get(vr.productId) : null
+    if (!p || p.deletedAt) return { done: false, why: "product not found" }
+    if (p.handle === a.handle) return { done: true, why: "already set" }
+    const taken = await ctx.db.query("products").withIndex("by_handle", (q) => q.eq("handle", a.handle)).first()
+    if (taken && taken._id !== p._id && !taken.deletedAt) return { done: false, why: "handle used by another product" }
+    await ctx.db.patch(p._id, { handle: a.handle })
+    await marketingChanged(ctx, { productId: p._id })
+    return { done: true, from: p.handle ?? null }
+  },
+})
+
 /** Walks every order (newest first, 100 at a time) and renames the colour on the lines whose SKU starts with `skuPrefix`. */
 export const renameColourInOrders = internalMutation({
   args: { skuPrefix: v.string(), from: v.string(), to: v.string(), cursor: v.optional(v.string()) },

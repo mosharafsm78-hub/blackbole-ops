@@ -5535,5 +5535,22 @@
       "startDay": "2026-12-21",
       "endDay": "2026-12-27"
     }
+  },
+  {
+    "id": "2026-12-21-flyknit-blue-to-black",
+    "fn": "catalog:renameColourBySku",
+    "args": {
+      "skuPrefix": "BB-SN-ZFKM-BLUE",
+      "from": "Blue",
+      "to": "Black"
+    }
+  },
+  {
+    "id": "2026-12-21-flyknit-black-handle",
+    "fn": "catalog:setHandleBySku",
+    "args": {
+      "sku": "BB-SN-ZFKM-BLUE-40",
+      "handle": "blackbole-zapatillas-fly-knit-mesh-sneaker-black"
+    }
   }
 ]
