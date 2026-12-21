@@ -186,6 +186,28 @@ describe("Operation Delta Force", () => {
     expect((await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!.locationId).toBe(dhaka)
   })
 
+  it("a new window counts only orders from its start day; earlier orders keep their Pathao account", async () => {
+    const { t, as, dhaka, knitVar, knitProduct, ctg } = await setup()
+    const yesterday = new Date(Date.now() + 6 * 3600000 - 86400000).toISOString().slice(0, 10)
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: yesterday })
+    const mp = await as.mutation(api.mission.ensurePartner, {})
+    await as.mutation(api.mission.savePartnerLogin, { env: "production", clientId: "c", clientSecret: "s", username: "u@x.com", password: "p" })
+    await as.mutation(api.mission.savePartnerLogin, { pathaoStoreId: 528868 })
+    const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000040")
+    await t.run((ctx) => ctx.db.patch(a.orderId as Id<"orders">, { createdAt: Date.now() - 86400000 })) // made yesterday
+    const b = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000041")
+    expect(((await as.query(api.mission.overview, {})) as any).totals.orders).toBe(2)
+    const r = await t.mutation(internal.mission.setWindow, { startDay: today(), endDay: "2099-01-01" })
+    expect(r.cleared).toBe(1)
+    const ov: any = await as.query(api.mission.overview, {})
+    expect(ov.totals.orders).toBe(1)
+    expect(ov.days.map((d: any) => d.day)).toEqual([today()])
+    const oa = (await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!
+    expect(oa).toMatchObject({ deliveryPartnerId: mp, locationId: dhaka })
+    expect(oa.mission).toBeUndefined()
+    expect((await t.run((ctx) => ctx.db.get(b.orderId as Id<"orders">)))!.mission).toBe("delta")
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }])

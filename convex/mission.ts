@@ -163,6 +163,20 @@ export const saveConfig = mutation({
   },
 })
 
+/** Sets the mission's counting window (used by a one-time job when the owner gives new dates). Shipping of orders
+ *  already on the mission's Pathao account is not changed; only what the page counts. */
+export const setWindow = internalMutation({
+  args: { startDay: v.string(), endDay: v.optional(v.string()) },
+  handler: async (ctx, { startDay, endDay }) => {
+    const cfg = await missionCfg(ctx)
+    if (!cfg) throw new ConvexError("Set up the mission first")
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDay) || (endDay && (!/^\d{4}-\d{2}-\d{2}$/.test(endDay) || endDay < startDay))) throw new ConvexError("Dates look wrong")
+    const next = { ...cfg, startDay, endDay: endDay || undefined }
+    await setSetting(ctx, KEY, next)
+    return await retag(ctx, next)
+  },
+})
+
 export const recheck = mutation({
   args: {},
   handler: async (ctx) => {

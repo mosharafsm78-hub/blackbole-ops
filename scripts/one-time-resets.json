@@ -5527,5 +5527,13 @@
     "args": {
       "mode": "backfill"
     }
+  },
+  {
+    "id": "2026-12-21-delta-force-window",
+    "fn": "mission:setWindow",
+    "args": {
+      "startDay": "2026-12-21",
+      "endDay": "2026-12-27"
+    }
   }
 ]
