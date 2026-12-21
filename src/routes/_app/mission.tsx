@@ -24,6 +24,7 @@ export const Route = createFileRoute("/_app/mission")({
 })
 
 const bdToday = () => new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10)
+const fullDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" })
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—")
 const hourName = (h: number) => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "AM" : "PM"}`
@@ -45,11 +46,26 @@ function Mission() {
     <div className="space-y-5">
       <PageHeader
         title={conf.cfg?.name ?? "Operation Delta Force"}
-        sub={data.setUp ? `${dayName(data.startDay)}${data.endDay ? ` – ${dayName(data.endDay)}` : " onwards"} · ${conf.products.map((x) => x.name.replace(/^BlackBole\s+/i, "")).join(", ") || "no products yet"} · ships from ${conf.locationName ?? "—"}` : "Set up the mission to start tracking it."}
+        sub={data.setUp ? `${conf.products.map((x) => x.name.replace(/^BlackBole\s+/i, "")).join(", ") || "no products yet"} · ships from ${conf.locationName ?? "—"}` : "Set up the mission to start tracking it."}
       >
         {data.setUp && !data.active && <Pill tone="gray">Paused</Pill>}
         {conf.canEdit && <Button variant="outline" size="sm" onClick={() => setSetup(true)}>Mission settings</Button>}
       </PageHeader>
+
+      {/* Mission dates: one clear line */}
+      {data.setUp && (() => {
+        const today = bdToday(), days = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000)
+        const total = data.endDay ? days(data.startDay, data.endDay) + 1 : null
+        const n = days(data.startDay, today) + 1
+        const where = today < data.startDay ? "Not started yet" : data.endDay && today > data.endDay ? "Ended" : total ? `Day ${n} of ${total}` : `Day ${n}`
+        return (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border bg-card px-4 py-3 text-sm">
+            <span><span className="text-muted-foreground">Started </span><span className="font-semibold">{fullDay(data.startDay)}</span></span>
+            <span><span className="text-muted-foreground">Ends </span><span className="font-semibold">{data.endDay ? fullDay(data.endDay) : "No end date"}</span></span>
+            <Pill tone={where === "Ended" ? "gray" : "teal"}>{where}</Pill>
+          </div>
+        )
+      })()}
 
       {/* Pathao account: one line, only while something needs doing */}
       {data.setUp && (!p || !p.ready) && (
