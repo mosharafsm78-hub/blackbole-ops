@@ -76,3 +76,11 @@ export const TAB_TONE: Record<string, Tone> = {
   all: "gray", pending: "amber", on_hold: "orange", approved: "blue", processing: "violet", ready_to_ship: "indigo",
   in_transit: "cyan", delivered: "green", exchange: "pink", flagged: "red", cancelled: "gray", delta: "teal",
 }
+
+/** Opens a print page in a new tab. If the browser or the installed app blocks new windows (the click then
+ *  did nothing at all), it opens in this window instead, and the print page has a Back button. */
+export function openPrint(url: string) {
+  let w: Window | null = null
+  try { w = window.open(url, "_blank") } catch { w = null }
+  if (!w) window.location.assign(url)
+}

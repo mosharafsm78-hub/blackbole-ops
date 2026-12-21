@@ -17,7 +17,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { STATUS_TONE, TONE_CLASS, dateTime, errMsg, invoice, taka } from "@/lib/format"
+import { STATUS_TONE, TONE_CLASS, dateTime, errMsg, invoice, openPrint, taka } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { whTone } from "@/lib/warehouse"
 import { NewRequestDialog, RequestCard } from "@/components/team-requests"
@@ -268,7 +268,7 @@ function OrderPage() {
             {editable ? <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}><Pencil className="size-4" /> Edit</Button>
               : !can("orders.edit") && <Perm perm="orders.edit"><Button variant="outline" size="sm"><Pencil className="size-4" /> Edit</Button></Perm>}
             <Perm perm="orders.print">
-              <Button variant="outline" size="sm" onClick={() => window.open(`/print?ids=${o._id}`, "_blank")}><Printer className="size-4" /> Invoice</Button>
+              <Button variant="outline" size="sm" onClick={() => openPrint(`/print?ids=${o._id}`)}><Printer className="size-4" /> Invoice</Button>
             </Perm>
             {["delivered_due", "delivered_paid"].includes(status) && can("orders.edit") && (o.items.length > 1 || (o.items[0]?.qty ?? 0) > 1) && (
               <Button variant="outline" size="sm" onClick={() => setPartOpen(true)}><Repeat className="size-4" /> Return one item</Button>

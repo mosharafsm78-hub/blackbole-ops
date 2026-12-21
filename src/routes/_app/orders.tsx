@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { TAB_TONE, TONE_CLASS, TONE_SOLID, dateTime, errMsg, invoice, startOfDayBD, taka } from "@/lib/format"
+import { TAB_TONE, TONE_CLASS, TONE_SOLID, dateTime, errMsg, invoice, openPrint, startOfDayBD, taka } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { whTone } from "@/lib/warehouse"
 
@@ -339,7 +339,7 @@ function OrdersPage() {
           <Perm perm="orders.print">
             <Button
               size="sm" variant="outline" disabled={selected.size === 0}
-              onClick={() => window.open(`/print?ids=${[...selected].join(",")}`, "_blank")}
+              onClick={() => openPrint(`/print?ids=${[...selected].join(",")}`)}
             >
               <Printer className="size-4" /> Print invoices
             </Button>

@@ -70,6 +70,7 @@ function Invoices() {
           ))}
         </div>
         <Button size="sm" onClick={() => window.print()}>Print</Button>
+        <Button size="sm" variant="outline" onClick={() => (window.opener || history.length <= 1 ? window.close() : history.back())}>Back to Ops</Button>
         <span className="text-xs text-muted-foreground">Cut along the dashed lines.</span>
       </div>
       {layout === "smart" ? (
