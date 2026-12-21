@@ -691,6 +691,59 @@ export function byProduct(report: any, lines: { id: string; lines: { p: string; 
   return out
 }
 
+/** What the page needs to find the mission's own Meta campaigns: each product's name and colour words. */
+export const productKeys = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const cfg = await missionCfg(ctx)
+    if (!cfg) return []
+    const out: { id: string; name: string; skus: string[] }[] = []
+    for (const raw of cfg.productIds) {
+      const id = raw as Id<"products">
+      const p = await ctx.db.get(id)
+      if (!p) continue
+      const vs = await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", id)).collect()
+      out.push({ id, name: p.name, skus: vs.filter((x: any) => !x.deletedAt).map((x) => x.sku) })
+    }
+    return out
+  },
+})
+export const lastSpendSync = internalQuery({ args: {}, handler: async (ctx) => ((await getSetting<any>(ctx, "metaSpendSync")) ?? null) })
+
+const norm = (t: string) => t.toLowerCase().replace(/[\u2010-\u2015\-_]+/g, " ").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim()
+
+/** Which mission campaigns spent what. A campaign is the mission's when its name holds a mission product's name
+ *  ("Zapatillas Fly-Knit Mesh Sneaker"); it belongs to the product whose colour it names (from the product name's
+ *  "- Black" ending or the SKU colour code, so an old "Blue" campaign counts for the product now called Black).
+ *  A campaign naming no colour is shared by the products in proportion to their orders. */
+export function missionCampaigns(
+  keys: { id: string; name: string; skus: string[] }[],
+  rows: { day: string; accountId?: string; campaignId: string; campaignName: string; spend: number }[],
+) {
+  const base = new Set<string>()
+  const colours = new Map<string, Set<string>>()
+  for (const k of keys) {
+    const stripped = k.name.replace(/^BlackBole\s+/i, "")
+    const m = stripped.match(/^(.*?)\s+[-\u2013\u2014]\s*([A-Za-z ]+)$/)
+    base.add(norm(m ? m[1] : stripped))
+    const c = new Set<string>()
+    if (m) c.add(norm(m[2]))
+    for (const sku of k.skus) { const parts = sku.split("-"); if (parts.length >= 5) c.add(norm(parts[parts.length - 2])) }
+    colours.set(k.id, c)
+  }
+  const camps = new Map<string, { id: string; name: string; product: string | null; spend: number; days: Record<string, number> }>()
+  for (const r of rows) {
+    const n = norm(r.campaignName)
+    if (![...base].some((b) => b && n.includes(b))) continue
+    let product: string | null = null
+    for (const [pid, cs] of colours) if ([...cs].some((c) => c && new RegExp(`(^| )${c}( |$)`).test(n))) { product = pid; break }
+    const c = camps.get(r.campaignId) ?? { id: r.campaignId, name: r.campaignName, product, spend: 0, days: {} }
+    c.spend += r.spend; c.days[r.day] = (c.days[r.day] ?? 0) + r.spend
+    camps.set(r.campaignId, c)
+  }
+  return [...camps.values()]
+}
+
 export const profit = action({
   args: {},
   handler: async (ctx): Promise<any> => {
@@ -699,33 +752,69 @@ export const profit = action({
     if (!cfg) return null
     const from = dayStart(cfg.startDay)
     const to = cfg.endDay ? Math.min(Date.now(), dayStart(cfg.endDay) + 86400000 - 1) : Date.now()
-    return await cached(ctx, `mission:profit:${cfg.startDay}:${cfg.endDay ?? ""}:${cfg.productIds.join(",")}`, 3 * MIN, async () => {
+    return await cached(ctx, `mission:profit2:${cfg.startDay}:${cfg.endDay ?? ""}:${cfg.productIds.join(",")}`, 3 * MIN, async () => {
+      // Meta spend read fresh: if Ops last read Meta more than 10 minutes ago, read the mission's days again now
+      const last: any = await ctx.runQuery(internal.mission.lastSpendSync, {})
+      let syncError: string | null = null
+      if (!last?.at || Date.now() - last.at > 10 * MIN) {
+        try { await ctx.runAction(internal.profit.syncSpend, { from: cfg.startDay, to: bdDay(to) }) } catch (e: any) { syncError = String(e?.message ?? e).slice(0, 200) }
+      }
+      const sync: any = await ctx.runQuery(internal.mission.lastSpendSync, {})
       const ids = new Set<string>(await ctx.runQuery(internal.mission.missionIds, { from }))
       const lines = await ctx.runQuery(internal.mission.missionLines, { from })
       const report = await buildProfit(ctx, from, to, { allRows: true })
       const products = byProduct(report, lines)
       const zero = { delivered: 0, returned: 0, cancelled: 0, revenue: 0, productCost: 0, pathao: 0, packaging: 0, meta: 0, profit: 0, heldMeta: 0, metaAll: 0, orders: 0, deliveredPairs: 0 }
-      // every mission product is listed, in the mission's order, even before it has a finished order
       const ordered: Record<string, typeof zero> = {}
       for (const pid of cfg.productIds) ordered[pid] = products[pid] ?? { ...zero }
       if (products.other) ordered.other = products.other
-      const meta: any = missionMeta(report, ids, lines)
-      // whole spend of each campaign that brought a mission order, day by day as Meta reports it
-      const names = new Set((report.orders as any[]).filter((r) => ids.has(r.id) && r.campaign).map((r) => r.campaign as string))
-      const spend: { day: string; campaignId: string; campaignName: string; spend: number }[] = await ctx.runQuery(internal.mission.campaignSpend, { fromDay: bdDay(from), toDay: bdDay(to) })
-      const camp = new Map<string, { name: string; spend: number; days: Record<string, number> }>()
-      for (const r of spend) {
-        if (!names.has(r.campaignName)) continue
-        const c = camp.get(r.campaignId) ?? { name: r.campaignName, spend: 0, days: {} }
-        c.spend += r.spend; c.days[r.day] = (c.days[r.day] ?? 0) + r.spend
-        camp.set(r.campaignId, c)
+
+      // The mission's Meta spend = everything its own campaigns spent in the mission's days, exactly as Meta reports it
+      const keys = await ctx.runQuery(internal.mission.productKeys, {})
+      const spendRows: { day: string; campaignId: string; campaignName: string; spend: number }[] = await ctx.runQuery(internal.mission.campaignSpend, { fromDay: cfg.startDay, toDay: bdDay(to) })
+      const camps = missionCampaigns(keys, spendRows)
+      const r2 = (n: number) => Math.round(n * 100) / 100
+      const total = r2(camps.reduce((t, c) => t + c.spend, 0))
+      const orderCount = (pid: string) => ordered[pid]?.orders ?? 0
+      const allOrders = cfg.productIds.reduce((t, pid) => t + orderCount(pid as string), 0)
+      const metaOf: Record<string, number> = {}
+      for (const pid of cfg.productIds) metaOf[pid] = 0
+      for (const c of camps) {
+        if (c.product && c.product in metaOf) metaOf[c.product] += c.spend
+        else for (const pid of cfg.productIds) metaOf[pid] += allOrders ? c.spend * orderCount(pid as string) / allOrders : c.spend / cfg.productIds.length
       }
-      meta.campaignTotals = [...camp.values()].map((c) => ({
-        name: c.name, spend: Math.round(c.spend * 100) / 100,
-        orders: meta.campaigns.find((x: any) => x.name === c.name)?.orders ?? 0,
-        days: Object.entries(c.days).map(([day, x]) => ({ day, spend: Math.round(x * 100) / 100 })).sort((a, b) => b.day.localeCompare(a.day)),
-      })).sort((a, b) => b.spend - a.spend)
-      return { ...sumMission(report, ids), products: ordered, metaSpend: meta, builtAt: Date.now() }
+      // Profit: money from finished orders, minus every taka the mission's campaigns have spent so far
+      for (const pid of Object.keys(ordered)) {
+        const x = ordered[pid]
+        const before = x.profit + x.meta // finished orders' profit before Meta
+        x.metaAll = Math.round(metaOf[pid] ?? 0)
+        x.meta = x.metaAll
+        x.profit = Math.round(before - x.metaAll)
+      }
+      const base = sumMission(report, ids)
+      const beforeMeta = base.profit + base.meta
+      const profit = r2(beforeMeta - total)
+      const delivered = new Set((report.orders as any[]).filter((r) => ids.has(r.id) && r.outcome === "delivered").map((r) => r.id))
+      const deliveredPairs = lines.filter((l) => delivered.has(l.id)).reduce((t, l) => t + l.lines.reduce((x, y) => x + (y.p !== "other" ? y.qty ?? 0 : 0), 0), 0)
+      const days = new Map<string, { orders: number; meta: number }>()
+      for (const r of report.orders as any[]) if (ids.has(r.id)) { const d = bdDay(r.createdAt); const x = days.get(d) ?? { orders: 0, meta: 0 }; x.orders++; days.set(d, x) }
+      for (const c of camps) for (const [d, v] of Object.entries(c.days)) { const x = days.get(d) ?? { orders: 0, meta: 0 }; x.meta += v; days.set(d, x) }
+      const nameCount = new Map<string, number>()
+      for (const c of camps) nameCount.set(c.name, (nameCount.get(c.name) ?? 0) + 1)
+      const accounts = ((sync?.accounts ?? []) as any[]).map((a) => ({ name: a.name, currency: a.currency, rate: a.rate, rateAssumed: !!a.rateAssumed, error: a.error ?? null }))
+      const metaSpend = {
+        total, orders: ids.size,
+        perOrder: ids.size ? r2(total / ids.size) : null,
+        deliveredPairs, perDeliveredPair: deliveredPairs ? r2(total / deliveredPairs) : null,
+        days: [...days.entries()].map(([day, x]) => ({ day, orders: x.orders, meta: r2(x.meta) })).sort((a, b) => b.day.localeCompare(a.day)),
+        campaigns: camps.map((c) => ({
+          name: (nameCount.get(c.name) ?? 0) > 1 ? `${c.name} (…${c.id.slice(-4)})` : c.name,
+          product: c.product, spend: r2(c.spend),
+          days: Object.entries(c.days).map(([day, x]) => ({ day, spend: r2(x) })).sort((a, b) => b.day.localeCompare(a.day)),
+        })).sort((a, b) => b.spend - a.spend),
+        syncedAt: sync?.at ?? null, syncError, accounts,
+      }
+      return { ...base, meta: total, profit, profitBeforeMeta: r2(beforeMeta), products: ordered, metaSpend, builtAt: Date.now() }
     })
   },
 })

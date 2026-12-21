@@ -287,32 +287,36 @@ function MoveButton({ ids }: { ids: Id<"orders">[] }) {
 function MetaSpend({ m, products, names }: { m: any; products: Record<string, any>; names: Record<string, string> }) {
   const nm = (id: string) => id === "other" ? "Other products in mixed orders" : (names[id] ?? "Removed product").replace(/^BlackBole\s+/i, "")
   const assumed = (m.accounts as any[]).filter((a) => a.rateAssumed)
+  const failed = (m.accounts as any[]).filter((a) => a.error)
   return (
     <div className="mt-4">
-      <h3 className="mb-2 text-sm font-semibold">Meta spend on mission orders</h3>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Meta spend" value={taka(m.total)} hint={`${m.orders} orders · ${taka(m.onCampaign)} from their own campaigns`} />
-        <Stat label="Cost per order" value={m.perOrder == null ? "—" : taka(m.perOrder)} />
-        <Stat label="Cost per delivered pair" value={m.perDeliveredPair == null ? "—" : taka(m.perDeliveredPair)} hint={`${m.deliveredPairs} pairs delivered`} />
-        <Stat label="Not traced to a campaign" value={taka(m.shared)} hint="Share of the day's spend no order link pointed to" />
-      </div>
-      <div className="mt-3 grid gap-3 lg:grid-cols-3">
-        <MiniTable title="By day" head={["Day", "Orders", "Meta", "Per order"]} rows={(m.days as any[]).map((d) => [dayName(d.day), d.orders, taka(d.meta), d.orders ? taka(d.meta / d.orders) : "—"])} />
-        <MiniTable title="By product" head={["Product", "Orders", "Meta", "Per order"]} rows={Object.entries(products).map(([id, x]: [string, any]) => [nm(id), x.orders, taka(x.metaAll), x.orders ? taka(x.metaAll / x.orders) : "—"])} />
-        <MiniTable title="By campaign" head={["Campaign", "Orders", "Meta"]} rows={(m.campaigns as any[]).map((c) => [c.name, c.orders || "—", taka(c.meta)])} />
-      </div>
-      {(m.campaignTotals ?? []).length > 0 && (
-        <div className="mt-3">
-          <MiniTable
-            title="Whole spend of the campaigns that brought mission orders (as Meta reports it)"
-            head={["Campaign", "Spend", "Mission orders", "Per order", "By day"]}
-            rows={(m.campaignTotals as any[]).map((c) => [c.name, taka(c.spend), c.orders, c.orders ? taka(c.spend / c.orders) : "—", c.days.map((d: any) => `${dayName(d.day)} ${taka(d.spend)}`).join(" · ")])}
-          />
+      <h3 className="mb-2 text-sm font-semibold">Meta spend of the mission's campaigns</h3>
+      {(assumed.length > 0 || failed.length > 0 || m.syncError) && (
+        <div className="mb-3 rounded-lg border border-tone-amber/40 bg-tone-amber-bg px-4 py-2 text-sm">
+          {assumed.map((a: any) => <div key={a.name}>{a.name} bills in {a.currency}, and no taka rate is saved in Settings → Meta Ads, so Ops uses ৳{a.rate} per {a.currency} for now. Save your bank's rate there to make the taka exact.</div>)}
+          {failed.map((a: any) => <div key={a.name}>Ops couldn't read {a.name} from Meta just now: {a.error}</div>)}
+          {m.syncError && <div>Couldn't read Meta just now ({m.syncError}); showing the last spend Ops has.</div>}
         </div>
       )}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="Meta spend" value={taka(m.total)} hint={`${m.campaigns.length} mission ${m.campaigns.length === 1 ? "campaign" : "campaigns"} · ${m.orders} orders`} />
+        <Stat label="Cost per order" value={m.perOrder == null ? "—" : taka(m.perOrder)} />
+        <Stat label="Cost per delivered pair" value={m.perDeliveredPair == null ? "—" : taka(m.perDeliveredPair)} hint={`${m.deliveredPairs} pairs delivered`} />
+        <Stat label="Read from Meta" value={m.syncedAt ? dateTime(m.syncedAt) : "—"} hint="Read again when this page opens, if older than 10 minutes" />
+      </div>
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <MiniTable title="By day" head={["Day", "Orders", "Meta", "Per order"]} rows={(m.days as any[]).map((d) => [dayName(d.day), d.orders, taka(d.meta), d.orders ? taka(d.meta / d.orders) : "—"])} />
+        <MiniTable title="By product" head={["Product", "Orders", "Meta", "Per order"]} rows={Object.entries(products).filter(([id]) => id !== "other").map(([id, x]: [string, any]) => [nm(id), x.orders, taka(x.metaAll), x.orders ? taka(x.metaAll / x.orders) : "—"])} />
+      </div>
+      <div className="mt-3">
+        <MiniTable
+          title="By campaign (as Meta reports it)"
+          head={["Campaign", "Product", "Spend", "By day"]}
+          rows={(m.campaigns as any[]).map((c) => [c.name, c.product ? nm(c.product) : "Both (shared by orders)", taka(c.spend), c.days.map((d: any) => `${dayName(d.day)} ${taka(d.spend)}`).join(" · ")])}
+        />
+      </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        Real spend Ops read from Meta{m.syncedAt ? ` at ${dateTime(m.syncedAt)}` : ""}, shared between orders the same way as the Profit page.
-        {assumed.length ? ` ${assumed.map((a) => `${a.name} bills in ${a.currency}; Ops turns it into taka at an assumed ৳${a.rate} per ${a.currency} because no rate is saved in Settings → Meta Ads`).join("; ")}.` : ""}
+        Every campaign whose name holds the mission's product name counts, from the mission's first day. A campaign is charged to the product whose colour it names; an old "Blue" campaign counts for Black.
       </p>
     </div>
   )
@@ -347,13 +351,13 @@ function Profit({ names }: { names: Record<string, string> }) {
       {p === undefined ? <Loading /> : !p ? null : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label="Profit on finished orders" value={taka(p.profit)} tone={p.profit < 0 ? "red" : "green"} hint={`${p.delivered} delivered · ${p.returned} returned · ${p.cancelled} cancelled`} />
+            <Stat label="Profit so far" value={taka(p.profit)} tone={p.profit < 0 ? "red" : "green"} hint={`${p.delivered} delivered · ${p.returned} returned · ${p.cancelled} cancelled`} />
             <Stat label="Profit per delivered order" value={p.perDelivered == null ? "—" : taka(p.perDelivered)} />
-            <Stat label="Meta spend on finished orders" value={taka(p.meta)} hint="Real spend recorded in Ops" />
-            <Stat label="Still in progress" value={p.held.orders} hint={`Not counted as profit yet · ${taka(p.held.meta)} Meta already spent on them`} />
+            <Stat label="Meta spent" value={taka(p.meta)} hint="All of the mission's campaigns so far" />
+            <Stat label="Still in progress" value={p.held.orders} hint="Their sales count once delivered" />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Sales {taka(p.revenue)} − products {taka(p.productCost)} − Pathao {taka(p.pathao)} − boxes {taka(p.packaging)} − Meta {taka(p.meta)}. Same rules as the Profit page; fixed costs not included.
+            Sales {taka(p.revenue)} − products {taka(p.productCost)} − Pathao {taka(p.pathao)} − boxes {taka(p.packaging)} from finished orders, − all Meta spent {taka(p.meta)}. Fixed costs not included.
             {p.costMissing ? ` ${p.costMissing} delivered ${p.costMissing === 1 ? "order has" : "orders have"} no product cost in Ops, so profit there is too high.` : ""}
             {" "}Worked out {dateTime(p.builtAt)}.
           </p>

@@ -263,3 +263,26 @@ describe("Operation Delta Force", () => {
     expect(bp.blue).toMatchObject({ delivered: 1, returned: 0, profit: Math.round(773 / 2), heldMeta: 300 })
   })
 })
+
+describe("missionCampaigns", () => {
+  it("finds the mission's own campaigns and gives each to the colour it names", async () => {
+    const { missionCampaigns } = await import("../../convex/mission")
+    const keys = [
+      { id: "olive", name: "BlackBole Zapatillas Fly-Knit Mesh Sneaker - Olive", skus: ["BB-SN-ZFKM-OLIVE-40"] },
+      { id: "black", name: "BlackBole Zapatillas Fly-Knit Mesh Sneaker - Black", skus: ["BB-SN-ZFKM-BLUE-40"] },
+    ]
+    const rows = [
+      { day: "2026-12-21", campaignId: "1", campaignName: "Zapatillas Fly-Knit Mesh Sneaker – Olive", spend: 100 },
+      { day: "2026-12-21", campaignId: "2", campaignName: "Zapatillas Fly-Knit Mesh Sneaker – Olive", spend: 50 },
+      { day: "2026-12-21", campaignId: "3", campaignName: "Zapatillas Fly-Knit Mesh Sneaker –Blue", spend: 30 },
+      { day: "2026-12-21", campaignId: "4", campaignName: "Zapatillas Fly-Knit Mesh Sneaker – Black 1", spend: 20 },
+      { day: "2026-12-21", campaignId: "5", campaignName: "Zapatillas Fly-Knit Mesh Sneaker", spend: 10 },
+      { day: "2026-12-21", campaignId: "6", campaignName: "BlackBole Mens Cohagen Loafer", spend: 999 },
+    ]
+    const c = missionCampaigns(keys, rows)
+    const by = Object.fromEntries(c.map((x) => [x.id, x.product]))
+    expect(c.length).toBe(5)
+    expect(by).toEqual({ "1": "olive", "2": "olive", "3": "black", "4": "black", "5": null })
+    expect(c.reduce((t, x) => t + x.spend, 0)).toBe(210)
+  })
+})
