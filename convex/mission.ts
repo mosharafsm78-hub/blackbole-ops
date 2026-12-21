@@ -37,6 +37,8 @@ export type MissionCfg = {
   partnerId?: string
   startDay: string // YYYY-MM-DD, Bangladesh
   endDay?: string
+  /** parcels the mission has to send out in its days (Emon: 251) */
+  target?: number
 }
 
 export async function missionCfg(ctx: QueryCtx): Promise<MissionCfg | null> {
@@ -161,7 +163,7 @@ export const saveConfig = mutation({
     const cfg: MissionCfg = {
       name: a.name?.trim() || old?.name || "Operation Delta Force",
       active: a.active, productIds: a.productIds as string[], locationId: a.locationId, partnerId: old?.partnerId,
-      startDay: a.startDay, endDay: a.endDay || undefined,
+      startDay: a.startDay, endDay: a.endDay || undefined, target: old?.target,
     }
     // the mission's Pathao partner follows the mission warehouse
     if (cfg.partnerId) {
@@ -186,6 +188,44 @@ export const setWindow = internalMutation({
     return await retag(ctx, next)
   },
 })
+
+export const setTarget = internalMutation({
+  args: { target: v.number() },
+  handler: async (ctx, { target }) => {
+    const cfg = await missionCfg(ctx)
+    if (!cfg) throw new ConvexError("Set up the mission first")
+    await setSetting(ctx, KEY, { ...cfg, target: Math.max(0, Math.round(target)) })
+    return { target }
+  },
+})
+
+/** Dispatch log: parcels sent out on the mission's own Pathao account each mission day (by the day they went to
+ *  In Transit) — the same parcels as the Dispatch report's Delta Force option and Pathao's BlackBole 2.0 list. */
+async function dispatchLog(ctx: QueryCtx, cfg: MissionCfg, today: string) {
+  const end = cfg.endDay ?? today
+  const days: string[] = []
+  for (let t = Date.parse(`${cfg.startDay}T00:00:00Z`); t <= Date.parse(`${end}T00:00:00Z`); t += 86400000) days.push(new Date(t).toISOString().slice(0, 10))
+  const per = new Map<string, { parcels: number; pairs: number; cod: number }>(days.map((d) => [d, { parcels: 0, pairs: 0, cod: 0 }]))
+  if (cfg.partnerId) {
+    const shipped = await ctx.db.query("orders").withIndex("by_shipped", (q) => q.gte("shippedAt", dayStart(cfg.startDay)).lte("shippedAt", dayStart(end) + 86400000 - 1)).collect()
+    for (const o of shipped) {
+      if (o.deletedAt || o.status === "cancelled" || o.isExchange || o.deliveryPartnerId !== cfg.partnerId || !o.shippedAt) continue
+      const x = per.get(bdDay(o.shippedAt))
+      if (!x) continue
+      const itemDiscount = o.items.reduce((t, i) => t + (i.discount ?? 0), 0)
+      x.parcels++; x.pairs += o.itemCount ?? o.items.reduce((t, i) => t + i.qty, 0)
+      x.cod += Math.max(0, o.subtotal + o.deliveryFee - o.discount - itemDiscount - o.paidAmount)
+    }
+  }
+  const rows = days.map((day) => ({ day, ...per.get(day)!, cod: Math.round(per.get(day)!.cod) }))
+  const sent = rows.reduce((t, r) => t + r.parcels, 0)
+  const target = cfg.target ?? null
+  // days still to come: tomorrow to the last day, plus today while nothing has gone out yet today
+  const todaySent = per.get(today)?.parcels ?? 0
+  const daysLeft = days.filter((d) => d > today || (d === today && todaySent === 0)).length
+  const left = target == null ? null : Math.max(0, target - sent)
+  return { rows, sent, target, left, daysLeft, perDay: left != null && daysLeft ? Math.ceil(left / daysLeft) : null }
+}
 
 export const recheck = mutation({
   args: {},
@@ -554,6 +594,7 @@ export const overview = query({
       setUp: true as const,
       name: cfg.name, active: cfg.active, startDay: cfg.startDay, endDay: cfg.endDay ?? null, today,
       todayRow: t,
+      dispatch: await dispatchLog(ctx, cfg, today),
       now: {
         waiting: waitingNow, toPack, packed, inTransit, preOrder, bookFailed, shippedToday,
       },

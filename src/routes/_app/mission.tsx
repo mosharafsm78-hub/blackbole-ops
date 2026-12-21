@@ -108,7 +108,7 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
             hint={r.orders ? `${r.within5} of ${r.orders} orders since 10 AM${r.avgMinutes != null ? ` · avg ${r.avgMinutes} min` : ""}` : "Orders from 10 AM to midnight"}
             tone={r.orders && r.within5 < r.orders ? "red" : r.orders ? "green" : undefined}
           />
-          <Stat label="Handed to Pathao today" value={data.now.shippedToday} hint={`${data.now.packed} packed, waiting for 7 PM pickup · ${data.now.toPack} to pack`} />
+          <Stat label="Handed to Pathao today" value={data.now.shippedToday} hint={`${data.now.packed} packed, waiting for pickup · ${data.now.toPack} to pack`} />
         </div>
         {data.overdueCount > 0 && (
           <div className="mt-3 rounded-lg border border-tone-red/30 bg-card p-3 text-sm">
@@ -139,6 +139,8 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
           <p className="mt-2 text-sm text-tone-red">{data.now.bookFailed} mission {data.now.bookFailed === 1 ? "order" : "orders"} couldn't be booked on Pathao. Open Orders and filter by the error to retry.</p>
         )}
       </section>
+
+      <DispatchLog d={data.dispatch} today={data.today} />
 
       <section>
         <h2 className="mb-2 text-sm font-semibold">Whole mission</h2>
@@ -281,6 +283,44 @@ function MoveButton({ ids }: { ids: Id<"orders">[] }) {
         toast.success(`${r.moved.length} ${r.moved.length === 1 ? "order" : "orders"} now ship from Dhaka on the mission's Pathao account${r.skipped.length ? ` · ${r.skipped.length} left as they are (already booked or not editable)` : ""}`)
       } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
     }}>{busy ? "Moving…" : `Ship ${ids.length === 1 ? "it" : `these ${ids.length}`} from Dhaka`}</Button>
+  )
+}
+
+function DispatchLog({ d, today }: { d: Overview["dispatch"]; today: string }) {
+  let run = 0
+  return (
+    <section>
+      <h2 className="mb-2 text-sm font-semibold">Dispatch log</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="Parcels sent so far" value={d.sent} hint={d.target != null ? `of ${d.target} target` : "On BlackBole 2.0"} />
+        <Stat label="Left to send" value={d.left ?? "—"} tone={d.left === 0 ? "green" : undefined} />
+        <Stat label="Days left" value={d.daysLeft} />
+        <Stat label="Needed per day" value={d.perDay ?? "—"} hint={d.perDay != null ? `to reach ${d.target} by the last day` : undefined} tone={d.perDay != null && d.daysLeft > 0 ? "amber" : undefined} />
+      </div>
+      <div className="mt-2 overflow-x-auto rounded-lg border bg-card">
+        <table className="w-full text-sm tabular-nums">
+          <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+            <tr>{["Day", "Parcels sent", "Pairs", "To collect", "Total so far"].map((h, i) => <th key={h} className={cn("p-2 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y">
+            {d.rows.map((r) => {
+              const future = r.day > today
+              run += r.parcels
+              return (
+                <tr key={r.day} className={cn(r.day === today && "bg-muted/30", future && "text-muted-foreground")}>
+                  <td className="p-2">{dayName(r.day)}{r.day === today ? " · today" : ""}</td>
+                  <td className="p-2 text-right font-medium">{future ? "—" : r.parcels}</td>
+                  <td className="p-2 text-right">{future ? "—" : r.pairs}</td>
+                  <td className="p-2 text-right">{future ? "—" : taka(r.cod)}</td>
+                  <td className="p-2 text-right">{future ? "—" : run}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">Parcels on the BlackBole 2.0 Pathao account, by the day they went to In Transit. Same as the Dispatch report's Delta Force option.</p>
+    </section>
   )
 }
 

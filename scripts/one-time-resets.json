@@ -5552,5 +5552,12 @@
       "sku": "BB-SN-ZFKM-BLUE-40",
       "handle": "blackbole-zapatillas-fly-knit-mesh-sneaker-black"
     }
+  },
+  {
+    "id": "2026-12-21-delta-force-target",
+    "fn": "mission:setTarget",
+    "args": {
+      "target": 251
+    }
   }
 ]
