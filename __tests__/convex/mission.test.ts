@@ -208,8 +208,33 @@ describe("Operation Delta Force", () => {
     expect((await t.run((ctx) => ctx.db.get(b.orderId as Id<"orders">)))!.mission).toBe("delta")
   })
 
+  it("Delta Force tab lists only Approved orders on the mission account; print moves them to Processing", async () => {
+    const { t, as, ctg, dhaka, knitVar, loaferVar, knitProduct } = await setup()
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: today() })
+    await as.mutation(api.mission.ensurePartner, {})
+    await as.mutation(api.mission.savePartnerLogin, { env: "production", clientId: "c", clientSecret: "s", username: "u@x.com", password: "p" })
+    await as.mutation(api.mission.savePartnerLogin, { pathaoStoreId: 528868 })
+    const k1 = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000050")
+    const k2 = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000051")
+    const other = await order(as, ctg, [{ variantId: loaferVar, qty: 1 }], "01711000052")
+    await as.mutation(api.orders.changeStatus, { ids: [k1.orderId, other.orderId] as Id<"orders">[], to: "approved" })
+    const counts: any = await as.query(api.orders.counts, {})
+    expect(counts.delta).toBe(1)
+    expect(counts.approved).toBe(1) // the Delta Force one moved to its own tab
+    const approved: any = await as.query(api.orders.list, { tab: "approved", limit: 50 })
+    expect(approved.rows.map((r: any) => r._id)).toEqual([other.orderId])
+    const list: any = await as.query(api.orders.list, { tab: "delta", limit: 50 })
+    expect(list.rows.map((r: any) => r._id)).toEqual([k1.orderId])
+    expect(await as.query(api.orders.sameNumberCount, { tab: "delta" })).toBe(0)
+    await as.mutation(api.orders.markPrinted, { ids: [k1.orderId as Id<"orders">] })
+    expect((await t.run((ctx) => ctx.db.get(k1.orderId as Id<"orders">)))!.status).toBe("processing")
+    expect(((await as.query(api.orders.counts, {})) as any).delta).toBe(0)
+    void k2
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
+    expect(((await as.query(api.orders.counts, {})) as any).delta).toBeUndefined()
     const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }])
     const o = (await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!
     expect(o).toMatchObject({ locationId: ctg, deliveryPartnerId: ctgPartner })

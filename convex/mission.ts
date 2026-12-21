@@ -101,6 +101,16 @@ export const accountForBooking = internalMutation({
   },
 })
 
+/** Orders tab "Delta Force": the Approved orders that ship on the mission's Pathao account, so the team can print
+ *  their invoices together without other products mixed in. */
+export async function deltaTabFilter(ctx: QueryCtx) {
+  const cfg = await missionCfg(ctx)
+  if (!cfg?.partnerId) return null
+  return (o: Doc<"orders">) =>
+    o.status === "approved" && !o.deletedAt && !o.isExchange &&
+    (o.deliveryPartnerId === cfg.partnerId || (o.mission === MISSION && !!cfg.locationId && o.locationId === cfg.locationId))
+}
+
 // ---------------- setup ----------------
 const cfgArgs = {
   name: v.optional(v.string()),

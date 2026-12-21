@@ -16,7 +16,7 @@ import {
   hasPreOrderItem, moveOrderStock, preOrderOrigin, nextCounter, notify, pathaoBookAt, requirePerm,
 } from "./lib"
 import { variantPhoto } from "./lib"
-import { MISSION, missionMatch, otherPairsAtMission, readyPartner } from "./mission"
+import { MISSION, deltaTabFilter, missionMatch, otherPairsAtMission, readyPartner } from "./mission"
 import {
   ACCOUNTABILITY_ROUTING, CSAT_FOLLOWUP_OUTCOMES, HOLD_CHIPS, holdBucket, EXCHANGE_SUBS, STATUS_BUCKET, STATUS_LABEL, STATUS_TABS, TRANSITIONS, canTransition, hasPerm, isRealReason, moveKey, returnReasonMissing, normalizePhone, orderTotals,
   type OrderStatus,
@@ -313,6 +313,12 @@ export const counts = query({
     // Exchange tab (any status): exchange orders still open + the last ones finished
     const ex = (await ctx.db.query("orders").withIndex("by_exchange", (q) => q.eq("isExchange", true)).order("desc").take(1000)).filter((o) => !o.deletedAt)
     out.exchange = ex.length
+    // Delta Force tab (only when the mission is set up)
+    const isDelta = await deltaTabFilter(ctx)
+    if (isDelta) {
+      out.delta = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", "approved")).take(3000)).filter(isDelta).length
+      out.approved = Math.max(0, out.approved - out.delta) // they show under Delta Force, not under Approved
+    }
     for (const sub of EXCHANGE_SUBS) out[`ex:${sub.key}`] = ex.filter((o) => sub.statuses.includes(o.status as OrderStatus)).length
     return out
   },
@@ -498,7 +504,7 @@ export const sameNumberCount = query({
   handler: async (ctx, { tab }) => {
     const s = await currentStaff(ctx)
     if (!s) return 0
-    const t = STATUS_TABS.find((x) => x.key === tab)
+    const t = STATUS_TABS.find((x) => x.key === (tab === "delta" ? "approved" : tab))
     const statuses = (t ? t.statuses : OPEN) as OrderStatus[]
     if (!statuses.every((st) => OPEN.includes(st))) return null // only for open-order tabs
     const map = await openOrdersByPhone(ctx)
@@ -574,6 +580,16 @@ export const list = query({
         })
       return { rows: await dupesIfSmall(ctx, ex.slice(0, limit), limit), hasMore: ex.length > limit }
     }
+    if (f.tab === "delta") {
+      // Delta Force tab: Approved orders on the mission's Pathao account (see convex/mission.ts)
+      const isDelta = await deltaTabFilter(ctx)
+      const dl = isDelta ? (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", "approved")).order("desc").take(3000))
+        .filter((o) => isDelta(o) && matches(o, { ...f, tab: "approved" })).sort((x, y) => y.createdAt - x.createdAt) : []
+      return { rows: await dupesIfSmall(ctx, dl.slice(0, limit), limit), hasMore: dl.length > limit }
+    }
+    // Approved tab: Delta Force orders move to their own tab (Emon, 21 Dec), so they aren't listed here too
+    const deltaOut = f.tab === "approved" ? await deltaTabFilter(ctx) : null
+    const notDelta = (o: Doc<"orders">) => !deltaOut || !deltaOut(o)
     const tab = STATUS_TABS.find((t) => t.key === f.tab)
     let rows: Doc<"orders">[] = []
     // Fast path: plain tab with no extra filters — read only the newest `limit` orders, not thousands.
@@ -582,14 +598,14 @@ export const list = query({
     // Sub-tab (e.g. Delivered → Payment Due) with no other filters: newest orders of that one status from the index
     const oneStatus = f.statuses?.length === 1 && Object.entries(extra).every(([k, x]) => k === "statuses" || x === undefined || (Array.isArray(x) && x.length === 0))
     if (oneStatus) {
-      rows = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", f.statuses![0] as OrderStatus)).order("desc").take(limit + 25)).filter((o) => !o.deletedAt).sort((x, y) => y.createdAt - x.createdAt)
+      rows = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", f.statuses![0] as OrderStatus)).order("desc").take(limit + 25)).filter((o) => !o.deletedAt && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
       return { rows: await dupesIfSmall(ctx, rows.slice(0, limit), limit), hasMore: rows.length > limit }
     }
     if (plain) {
-      const take = limit + 25 // a little extra to cover deleted orders
+      const take = limit + 25 + (deltaOut ? 3000 : 0) // a little extra to cover deleted orders (and Delta Force ones left out)
       if (tab) for (const st of tab.statuses) rows.push(...(await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).order("desc").take(take)))
       else rows = await ctx.db.query("orders").withIndex("by_created").order("desc").take(take)
-      rows = rows.filter((o) => !o.deletedAt).sort((x, y) => y.createdAt - x.createdAt)
+      rows = rows.filter((o) => !o.deletedAt && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
       return { rows: await dupesIfSmall(ctx, rows.slice(0, limit), limit), hasMore: rows.length > limit }
     }
     // Action-list flags only ever match a few statuses: read just those (last 45 days, the same window as the
@@ -608,7 +624,7 @@ export const list = query({
     }
     const tagOf = f.customerTags?.length ? new Map((await ctx.db.query("customers").collect()).map((c) => [c._id as string, c.tag])) : undefined
     const openByPhone = f.flag === "duplicate" ? await openOrdersByPhone(ctx) : undefined
-    rows = rows.filter((o) => matches(o, f, tagOf, openByPhone)).sort((x, y) => y.createdAt - x.createdAt)
+    rows = rows.filter((o) => matches(o, f, tagOf, openByPhone) && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
     if (f.flag === "duplicate") rows.sort((x, y) => x.phone.localeCompare(y.phone) || y.createdAt - x.createdAt) // same numbers next to each other
     return { rows: await dupesIfSmall(ctx, rows.slice(0, limit), limit), hasMore: rows.length > limit }
   },
