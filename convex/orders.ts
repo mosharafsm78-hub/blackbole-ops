@@ -508,10 +508,13 @@ export const sameNumberCount = query({
     const statuses = (t ? t.statuses : OPEN) as OrderStatus[]
     if (!statuses.every((st) => OPEN.includes(st))) return null // only for open-order tabs
     const map = await openOrdersByPhone(ctx)
+    // Delta Force tab counts only its own orders; the Approved tab leaves them out (same as the lists)
+    const isDelta = tab === "delta" || tab === "approved" ? await deltaTabFilter(ctx) : null
+    const inTab = (o: Doc<"orders">) => !isDelta || (tab === "delta" ? isDelta(o) : !isDelta(o))
     let n = 0
     for (const st of statuses) {
       for (const o of await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).collect()) {
-        if (!o.deletedAt && (map.get(o.phone) ?? 0) > 1) n++
+        if (!o.deletedAt && (map.get(o.phone) ?? 0) > 1 && inTab(o)) n++
       }
     }
     return n
@@ -583,8 +586,11 @@ export const list = query({
     if (f.tab === "delta") {
       // Delta Force tab: Approved orders on the mission's Pathao account (see convex/mission.ts)
       const isDelta = await deltaTabFilter(ctx)
+      const tagOfD = f.customerTags?.length ? new Map((await ctx.db.query("customers").collect()).map((c) => [c._id as string, c.tag])) : undefined
+      const openByPhoneD = f.flag === "duplicate" ? await openOrdersByPhone(ctx) : undefined
       const dl = isDelta ? (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", "approved")).order("desc").take(3000))
-        .filter((o) => isDelta(o) && matches(o, { ...f, tab: "approved" })).sort((x, y) => y.createdAt - x.createdAt) : []
+        .filter((o) => isDelta(o) && matches(o, { ...f, tab: "approved" }, tagOfD, openByPhoneD)).sort((x, y) => y.createdAt - x.createdAt) : []
+      if (f.flag === "duplicate") dl.sort((x, y) => x.phone.localeCompare(y.phone) || y.createdAt - x.createdAt)
       return { rows: await dupesIfSmall(ctx, dl.slice(0, limit), limit), hasMore: dl.length > limit }
     }
     // Approved tab: Delta Force orders move to their own tab (Emon, 21 Dec), so they aren't listed here too
