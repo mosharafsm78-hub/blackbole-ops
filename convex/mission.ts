@@ -11,7 +11,7 @@
 //  • Profit uses the Profit page's own calculation (real Meta spend from Ops, Pathao invoices, product cost),
 //    and only finished orders count; orders still in progress are shown apart.
 import { v, ConvexError } from "convex/values"
-import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server"
+import { action, internalAction, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server"
 import { internalMutation, mutation } from "./functions"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
@@ -757,9 +757,29 @@ const norm = (t: string) => t.toLowerCase().replace(/[\u2010-\u2015\-_]+/g, " ")
  *  ("Zapatillas Fly-Knit Mesh Sneaker"); it belongs to the product whose colour it names (from the product name's
  *  "- Black" ending or the SKU colour code, so an old "Blue" campaign counts for the product now called Black).
  *  A campaign naming no colour is shared by the products in proportion to their orders. */
+/** The mission products' base names, normalised ("zapatillas fly knit mesh sneaker"). */
+export function missionBases(keys: { name: string }[]) {
+  const base = new Set<string>()
+  for (const k of keys) {
+    const stripped = k.name.replace(/^BlackBole\s+/i, "")
+    const m = stripped.match(/^(.*?)\s+[-\u2013\u2014]\s*([A-Za-z ]+)$/)
+    base.add(norm(m ? m[1] : stripped))
+  }
+  return base
+}
+
+/** True when a campaign's ads point at a mission product: any ad's name, link or text holds the product's
+ *  base name (the product page link ".../products/blackbole-zapatillas-fly-knit-mesh-sneaker" does). */
+export function adsMatchMission(bases: Set<string>, ads: any[]) {
+  const t = norm(JSON.stringify(ads ?? []))
+  return [...bases].some((b) => b && t.includes(b))
+}
+
 export function missionCampaigns(
   keys: { id: string; name: string; skus: string[] }[],
   rows: { day: string; accountId?: string; campaignId: string; campaignName: string; spend: number }[],
+  /** campaigns whose name doesn't say the product, but whose ads link to it (e.g. "Delta Force – Heroes") */
+  linked: Set<string> = new Set(),
 ) {
   const base = new Set<string>()
   const colours = new Map<string, Set<string>>()
@@ -775,9 +795,10 @@ export function missionCampaigns(
   const camps = new Map<string, { id: string; name: string; product: string | null; spend: number; days: Record<string, number> }>()
   for (const r of rows) {
     const n = norm(r.campaignName)
-    if (![...base].some((b) => b && n.includes(b))) continue
-    let product: string | null = null
-    for (const [pid, cs] of colours) if ([...cs].some((c) => c && new RegExp(`(^| )${c}( |$)`).test(n))) { product = pid; break }
+    if (![...base].some((b) => b && n.includes(b)) && !linked.has(r.campaignId)) continue
+    // the colour the name says; a name with both colours ("Olive + Black") is shared like a name with none
+    const hits = [...colours].filter(([, cs]) => [...cs].some((c) => c && new RegExp(`(^| )${c}( |$)`).test(n))).map(([pid]) => pid)
+    const product: string | null = hits.length === 1 ? hits[0] : null
     const c = camps.get(r.campaignId) ?? { id: r.campaignId, name: r.campaignName, product, spend: 0, days: {} }
     c.spend += r.spend; c.days[r.day] = (c.days[r.day] ?? 0) + r.spend
     camps.set(r.campaignId, c)
@@ -813,7 +834,12 @@ export const profit = action({
       // The mission's Meta spend = everything its own campaigns spent in the mission's days, exactly as Meta reports it
       const keys = await ctx.runQuery(internal.mission.productKeys, {})
       const spendRows: { day: string; campaignId: string; campaignName: string; spend: number }[] = await ctx.runQuery(internal.mission.campaignSpend, { fromDay: cfg.startDay, toDay: bdDay(to) })
-      const camps = missionCampaigns(keys, spendRows)
+      // Campaigns named otherwise count too when their ads link to a mission product (checked once on Meta, kept)
+      const bases = missionBases(keys)
+      const unnamed = [...new Set(spendRows.filter((r) => ![...bases].some((b) => b && norm(r.campaignName).includes(b))).map((r) => r.campaignId))]
+      let linked = new Set<string>()
+      try { linked = new Set<string>(await ctx.runAction(internal.mission.linkedCampaigns, { campaignIds: unnamed, bases: [...bases] })) } catch { /* Meta not reachable: name match only */ }
+      const camps = missionCampaigns(keys, spendRows, linked)
       const r2 = (n: number) => Math.round(n * 100) / 100
       const total = r2(camps.reduce((t, c) => t + c.spend, 0))
       const orderCount = (pid: string) => ordered[pid]?.orders ?? 0
@@ -857,5 +883,45 @@ export const profit = action({
       }
       return { ...base, meta: total, profit, profitBeforeMeta: r2(beforeMeta), products: ordered, metaSpend, builtAt: Date.now() }
     })
+  },
+})
+
+
+// ---------------- campaigns linked to the mission by their ads ----------------
+const LINK_KEY = "mission:linkedCampaigns"
+export const linkCache = internalQuery({ args: {}, handler: async (ctx) => ((await getSetting<any>(ctx, LINK_KEY)) ?? {}) as Record<string, { yes: boolean; at: number }> })
+export const saveLinkCache = internalMutation({
+  args: { add: v.any() },
+  handler: async (ctx, { add }) => {
+    const cur = ((await getSetting<any>(ctx, LINK_KEY)) ?? {}) as Record<string, any>
+    await setSetting(ctx, LINK_KEY, { ...cur, ...add })
+  },
+})
+/** Of the given campaigns, the ones whose ads link to a mission product. A "yes" is kept for good; a "no" is
+ *  checked again after 6 hours, in case ads for the product were added to that campaign. */
+export const linkedCampaigns = internalAction({
+  args: { campaignIds: v.array(v.string()), bases: v.array(v.string()) },
+  handler: async (ctx, { campaignIds, bases }): Promise<string[]> => {
+    const cache: Record<string, { yes: boolean; at: number }> = await ctx.runQuery(internal.mission.linkCache, {})
+    const conf: any = await ctx.runQuery(internal.ads.cfgForFeed, {})
+    const out: string[] = []
+    const add: Record<string, { yes: boolean; at: number }> = {}
+    const b = new Set(bases)
+    for (const id of campaignIds) {
+      const c = cache[id]
+      if (c?.yes) { out.push(id); continue }
+      if (c && Date.now() - c.at < 6 * 60 * MIN) continue
+      if (!conf?.token) continue
+      try {
+        const fields = "name,creative{name,object_story_spec{link_data{link,name,message,call_to_action},video_data{title,message,call_to_action}},asset_feed_spec{link_urls,titles,bodies}}"
+        const j: any = await (await fetch(`https://graph.facebook.com/v21.0/${id}/ads?fields=${encodeURIComponent(fields)}&limit=50&access_token=${encodeURIComponent(conf.token)}`)).json()
+        if (j.error) continue
+        const yes = adsMatchMission(b, j.data ?? [])
+        add[id] = { yes, at: Date.now() }
+        if (yes) out.push(id)
+      } catch { /* try again next time */ }
+    }
+    if (Object.keys(add).length) await ctx.runMutation(internal.mission.saveLinkCache, { add })
+    return out
   },
 })

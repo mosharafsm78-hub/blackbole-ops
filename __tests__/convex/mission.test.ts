@@ -286,3 +286,28 @@ describe("missionCampaigns", () => {
     expect(c.reduce((t, x) => t + x.spend, 0)).toBe(210)
   })
 })
+
+describe("campaigns linked by their ads", () => {
+  it("counts a campaign named otherwise when its ads link to the mission product", async () => {
+    const { missionCampaigns, missionBases, adsMatchMission } = await import("../../convex/mission")
+    const keys = [
+      { id: "olive", name: "BlackBole Zapatillas Fly-Knit Mesh Sneaker - Olive", skus: ["BB-SN-ZFKM-OLIVE-40"] },
+      { id: "black", name: "BlackBole Zapatillas Fly-Knit Mesh Sneaker - Black", skus: ["BB-SN-ZFKM-BLUE-40"] },
+    ]
+    const bases = missionBases(keys)
+    const heroAds = [{ name: "Black (hero)", creative: { object_story_spec: { link_data: { link: "https://blackbole.top/products/blackbole-zapatillas-fly-knit-mesh-sneaker" } } } }]
+    const otherAds = [{ name: "Loafer", creative: { object_story_spec: { link_data: { link: "https://blackbole.top/products/blackbole-mens-vagabond-loafer" } } } }]
+    expect(adsMatchMission(bases, heroAds)).toBe(true)
+    expect(adsMatchMission(bases, otherAds)).toBe(false)
+    const rows = [
+      { day: "2026-12-23", campaignId: "1", campaignName: "Zapatillas Fly-Knit Mesh Sneaker – Olive", spend: 100 },
+      { day: "2026-12-23", campaignId: "9", campaignName: "Delta Force – Heroes (Olive + Black)", spend: 68 },
+      { day: "2026-12-23", campaignId: "6", campaignName: "BlackBole Mens Vagabond Loafer", spend: 10 },
+    ]
+    expect(missionCampaigns(keys, rows).length).toBe(1)
+    const c = missionCampaigns(keys, rows, new Set(["9"]))
+    expect(c.map((x) => x.id).sort()).toEqual(["1", "9"])
+    expect(c.find((x) => x.id === "9")?.product).toBe(null)
+    expect(c.reduce((t, x) => t + x.spend, 0)).toBe(168)
+  })
+})
