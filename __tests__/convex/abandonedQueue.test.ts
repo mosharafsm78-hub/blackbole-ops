@@ -248,3 +248,36 @@ describe("abandoned queue — archived carts survive Shopify sync", () => {
     expect(after!.address).toBe("Old address, Dhaka") // untouched
   })
 })
+
+describe("abandoned queue — day filter", () => {
+  it("filters closed tabs by the day closed and open tabs by the day created; no range keeps old behaviour", async () => {
+    const { t, as } = await setup()
+    const DAY = 86400000
+    const now = Date.now()
+    const todayFrom = now - 2 * 3600000
+    // two recovered today, one recovered three days ago, one ordered today
+    await legacyCart(t, { checkoutId: "c1", status: "converted", total: 1670, closedAt: now - 3600000 })
+    await legacyCart(t, { checkoutId: "c2", status: "converted", total: 1580, closedAt: now - 1800000, shopUpdatedAt: now - 5 * DAY })
+    await legacyCart(t, { checkoutId: "c3", status: "converted", total: 999, closedAt: now - 3 * DAY })
+    await legacyCart(t, { checkoutId: "c4", status: "ordered", closedAt: now - 600000 })
+    // open carts: one came in today, one came in two days ago
+    await legacyCart(t, { checkoutId: "o1", shopCreatedAt: now - 3600000 })
+    await legacyCart(t, { checkoutId: "o2", shopCreatedAt: now - 2 * DAY })
+
+    const range = { from: todayFrom, to: now + 1000 }
+    expect(await as.query(api.checkouts.list, { tab: "converted", ...range })).toHaveLength(2)
+    expect(await as.query(api.checkouts.list, { tab: "converted" })).toHaveLength(3)
+    expect(await as.query(api.checkouts.list, { tab: "ordered", ...range })).toHaveLength(1)
+    expect(await as.query(api.checkouts.list, { tab: "new", ...range })).toHaveLength(1)
+    expect(await as.query(api.checkouts.list, { tab: "new" })).toHaveLength(2)
+
+    const c = await as.query(api.checkouts.counts, { ...range, openFrom: range.from, openTo: range.to })
+    expect(c!.tabs).toMatchObject({ converted: 2, ordered: 1, new: 1, followup: 0, recoveredValue: 3250 })
+    // the tiles never change with the filter
+    expect(c!.new).toBe(2)
+    expect(c!.recovered30d).toBe(3)
+
+    const all = await as.query(api.checkouts.counts, {})
+    expect(all!.tabs).toMatchObject({ converted: 3, ordered: 1, new: 2, recoveredValue: null })
+  })
+})

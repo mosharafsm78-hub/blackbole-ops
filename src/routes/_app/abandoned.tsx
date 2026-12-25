@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { errMsg, taka } from "@/lib/format"
+import { errMsg, startOfDayBD, taka } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { AbandonedModifyDialog } from "@/components/abandoned-modify-dialog"
 
@@ -26,8 +26,42 @@ const TABS: { k: Tab; label: string; hint: string }[] = [
   { k: "archived", label: "Archived", hint: "Hidden duplicates and invalid entries. Nothing is deleted — restore any of them." },
 ]
 
+// Day filter. Recovered, Ordered on website, Not interested and Archived start on Today (by the day the cart was
+// closed); New and Follow-up start on All days so no call is ever hidden (they filter by the day the cart came in).
+type Day = "today" | "yesterday" | "7d" | "30d" | "all" | "custom"
+const DAYS: { k: Day; label: string }[] = [
+  { k: "today", label: "Today" }, { k: "yesterday", label: "Yesterday" }, { k: "7d", label: "Last 7 days" },
+  { k: "30d", label: "Last 30 days" }, { k: "all", label: "All days" }, { k: "custom", label: "Pick dates" },
+]
+const DAY_MS = 86400000
+const isOpenTab = (t: Tab) => t === "new" || t === "followup"
+const bdDate = (t: number) => new Date(t + 6 * 3600000).toISOString().slice(0, 10)
+const fromInput = (s: string) => new Date(`${s}T00:00:00+06:00`).getTime()
+const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s)
+/** Inclusive [from, to] in Dhaka days, or null for All days. */
+function dayRange(day: Day, from?: string, to?: string): { from: number; to: number } | null {
+  const sod = startOfDayBD()
+  switch (day) {
+    case "today": return { from: sod, to: sod + DAY_MS - 1 }
+    case "yesterday": return { from: sod - DAY_MS, to: sod - 1 }
+    case "7d": return { from: sod - 6 * DAY_MS, to: sod + DAY_MS - 1 }
+    case "30d": return { from: sod - 29 * DAY_MS, to: sod + DAY_MS - 1 }
+    case "custom": {
+      const a = isDate(from) ? fromInput(from) : sod
+      const b = isDate(to) ? fromInput(to) : a
+      return { from: Math.min(a, b), to: Math.max(a, b) + DAY_MS - 1 }
+    }
+    default: return null
+  }
+}
+
 export const Route = createFileRoute("/_app/abandoned")({
-  validateSearch: (s: Record<string, unknown>): { tab: Tab } => ({ tab: (TABS.some((t) => t.k === s.tab) ? s.tab : "new") as Tab }),
+  validateSearch: (s: Record<string, unknown>): { tab: Tab; day?: Day; from?: string; to?: string } => ({
+    tab: (TABS.some((t) => t.k === s.tab) ? s.tab : "new") as Tab,
+    ...(DAYS.some((d) => d.k === s.day) ? { day: s.day as Day } : {}),
+    ...(isDate(s.from) ? { from: s.from } : {}),
+    ...(isDate(s.to) ? { to: s.to } : {}),
+  }),
   component: () => (
     <Guard perm="orders.view">
       <AbandonedPage />
@@ -57,10 +91,19 @@ const reasonCounts = (rows: Row[]) => {
 type Row = NonNullable<ReturnType<typeof useQuery<typeof api.checkouts.list>>>[number]
 
 function AbandonedPage() {
-  const { tab } = Route.useSearch()
+  const search = Route.useSearch()
+  const { tab } = search
   const navigate = useNavigate({ from: Route.fullPath })
-  const rows = useQuery(api.checkouts.list, { tab })
-  const counts = useQuery(api.checkouts.counts)
+  // An explicit pick applies to every tab; with none, each tab uses its own start (see DAYS above).
+  const day: Day = search.day ?? (isOpenTab(tab) ? "all" : "today")
+  const closedDay: Day = search.day ?? "today"
+  const openDay: Day = search.day ?? "all"
+  const closedRange = dayRange(closedDay, search.from, search.to)
+  const openRange = dayRange(openDay, search.from, search.to)
+  const range = isOpenTab(tab) ? openRange : closedRange
+  const rows = useQuery(api.checkouts.list, { tab, ...(range ?? {}) })
+  const counts = useQuery(api.checkouts.counts, { ...(closedRange ?? {}), ...(openRange ? { openFrom: openRange.from, openTo: openRange.to } : {}) })
+  const pickDay = (d: Day) => navigate({ search: (s) => ({ ...s, day: d, ...(d === "custom" ? { from: s.from ?? bdDate(startOfDayBD()), to: s.to ?? bdDate(startOfDayBD()) } : { from: undefined, to: undefined }) }) })
   const emailStats = useQuery(api.abandonedEmail.stats)
   const [callFor, setCallFor] = useState<Row | null>(null)
   const [orderFor, setOrderFor] = useState<Row | null>(null)
@@ -97,16 +140,38 @@ function AbandonedPage() {
       <div className="flex flex-wrap gap-2 rounded-xl border bg-card p-2">
         {TABS.map((t) => (
           <button
-            key={t.k} type="button" onClick={() => navigate({ search: { tab: t.k } })} data-testid={`cart-tab-${t.k}`}
+            key={t.k} type="button" onClick={() => navigate({ search: (s) => ({ ...s, tab: t.k }) })} data-testid={`cart-tab-${t.k}`}
             className={cn("rounded-lg px-3 py-1.5 text-sm font-medium", tab === t.k ? "bg-foreground text-background" : "hover:bg-accent")}
           >
             {t.label}
             {counts ? <span className="ml-1.5 tabular-nums opacity-80">{(() => {
-              const n = ({ new: counts.new, followup: counts.followup, converted: counts.recovered, ordered: counts.ordered, lost: counts.lost, archived: counts.archived } as Record<string, number>)[t.k] ?? 0
+              const n = (counts.tabs as Record<string, number | null>)[t.k] ?? 0
               return n >= 1000 ? "999+" : n
             })()}</span> : null}
           </button>
         ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5" data-testid="cart-days">
+        {DAYS.map((d) => (
+          <button
+            key={d.k} type="button" onClick={() => pickDay(d.k)} data-testid={`cart-day-${d.k}`}
+            className={cn("rounded-full border px-3 py-1 text-xs", day === d.k ? "border-tone-blue bg-tone-blue-bg font-semibold text-tone-blue" : "bg-background hover:bg-accent")}
+          >
+            {d.label}
+          </button>
+        ))}
+        {day === "custom" && (
+          <span className="flex items-center gap-1.5">
+            <Input type="date" className="h-7 w-36 text-xs" value={search.from ?? ""} onChange={(e) => isDate(e.target.value) && navigate({ search: (s) => ({ ...s, day: "custom", from: e.target.value }) })} data-testid="cart-day-from" />
+            <span className="text-xs text-muted-foreground">to</span>
+            <Input type="date" className="h-7 w-36 text-xs" value={search.to ?? ""} onChange={(e) => isDate(e.target.value) && navigate({ search: (s) => ({ ...s, day: "custom", to: e.target.value }) })} data-testid="cart-day-to" />
+          </span>
+        )}
+        {tab === "converted" && counts && counts.tabs.recoveredValue !== null && (
+          <span className="ml-auto text-xs font-medium text-tone-green" data-testid="cart-day-recovered">
+            {counts.tabs.converted} recovered · {taka(counts.tabs.recoveredValue)}
+          </span>
+        )}
       </div>
       <p className="text-xs text-muted-foreground">{TABS.find((t) => t.k === tab)?.hint}</p>
 

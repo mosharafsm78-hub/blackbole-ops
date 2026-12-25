@@ -860,6 +860,8 @@ export default defineSchema({
     .index("by_checkout", ["checkoutId"])
     .index("by_token", ["token"])
     .index("by_status", ["status", "shopUpdatedAt"])
+    // Closed carts by the day they were closed — the date filter on the Abandoned carts page (Recovered, Ordered, Not interested)
+    .index("by_status_closed", ["status", "closedAt"])
     .index("by_phone", ["phone"])
     // Only rows that actually carry isArchived: true are in this index, so the Archived tab is a cheap lookup
     // and legacy rows (no field at all) can never leak into it.

@@ -1,6 +1,6 @@
 import { variantLabel } from "./catalog"
 import { v, ConvexError } from "convex/values"
-import { httpAction, internalQuery, query } from "./_generated/server"
+import { httpAction, internalQuery, query, type QueryCtx } from "./_generated/server"
 import { internal } from "./_generated/api"
 import { internalMutation, mutation } from "./functions"
 import type { Doc, Id } from "./_generated/dataModel"
@@ -294,9 +294,21 @@ export async function laterOrderFor(ctx: any, c: Doc<"checkouts">) {
   return o ? { id: o._id, invoice: o.invoiceCode ?? `BB-${o.invoiceNo}` } : null
 }
 
+/** Optional day filter for the Abandoned carts page. `from`/`to` are inclusive timestamps (the page sends Dhaka day
+ *  boundaries). Closed tabs filter by the day the cart was closed, New/Follow-up by the day the cart was created,
+ *  Archived by the day it was archived. With no range every tab works exactly as before. */
+const inRange = (t: number | undefined, from?: number, to?: number) =>
+  from === undefined || (t !== undefined && t >= from && t <= (to ?? Number.MAX_SAFE_INTEGER))
+
+/** Closed carts of one status whose closedAt falls in the range, newest first (uses by_status_closed). */
+const closedBetween = (ctx: QueryCtx, status: string, from: number, to: number | undefined, n: number) =>
+  ctx.db.query("checkouts")
+    .withIndex("by_status_closed", (q) => q.eq("status", status).gte("closedAt", from).lte("closedAt", to ?? Number.MAX_SAFE_INTEGER))
+    .order("desc").take(n)
+
 export const list = query({
-  args: { tab: v.string() }, // new | followup | converted | ordered | lost | archived
-  handler: async (ctx, { tab }) => {
+  args: { tab: v.string(), from: v.optional(v.number()), to: v.optional(v.number()) }, // tab: new | followup | converted | ordered | lost | archived
+  handler: async (ctx, { tab, from, to }) => {
     const s = await currentStaff(ctx)
     if (!s) return null
     const now = Date.now()
@@ -307,6 +319,7 @@ export const list = query({
       const rows = await ctx.db.query("checkouts").withIndex("by_archived", (q) => q.eq("isArchived", true)).order("desc").take(400)
       const out: Row[] = []
       for (const c of rows) {
+        if (!inRange(c.archivedAt ?? c.shopUpdatedAt, from, to)) continue
         const orderInvoice = c.orderId ? await ctx.db.get(c.orderId).then((o) => (o ? o.invoiceCode ?? `BB-${o.invoiceNo}` : null)) : null
         out.push({ ...c, laterOrder: null, orderInvoice })
       }
@@ -316,11 +329,14 @@ export const list = query({
     const status = tab === "new" || tab === "followup" ? "open" : tab
     // Open carts: same newest-1000 slice the tab counts use, so a tab never shows a number its list cannot reach
     // (a 400 cap here hid older follow-ups while the badge and the tab still counted them).
-    const rows = await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", status)).order("desc").take(status === "open" ? 1000 : 400)
+    const rows = status !== "open" && from !== undefined
+      ? await closedBetween(ctx, status, from, to, 1000)
+      : await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", status)).order("desc").take(status === "open" ? 1000 : 400)
     const out: Row[] = []
     for (const c of rows) {
       if (c.isArchived) continue // legacy rows have no field at all, so this is false for them
       if (status === "open") {
+        if (!inRange(c.shopCreatedAt, from, to)) continue
         if (!hasPhone(c)) continue // no phone = nobody can call it, so it is not an abandoned cart for the team
         if (now - c.shopUpdatedAt < CALL_AFTER) continue // customer may still be ordering
         const isFollow = c.callCount > 0
@@ -352,8 +368,10 @@ export const badge = query({
 })
 
 export const counts = query({
-  args: {},
-  handler: async (ctx) => {
+  // from/to: day filter for the closed tabs (by closedAt) and Archived; openFrom/openTo: for New and Follow-up (by created day).
+  // The three tiles at the top (to call, follow-ups due, recovered 30 days) never change with the filter.
+  args: { from: v.optional(v.number()), to: v.optional(v.number()), openFrom: v.optional(v.number()), openTo: v.optional(v.number()) },
+  handler: async (ctx, { from, to, openFrom, openTo }) => {
     const s = await currentStaff(ctx)
     if (!s) return null
     const now = Date.now()
@@ -362,6 +380,24 @@ export const counts = query({
     const since = now - 30 * 86400000
     const convertedAll = await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "converted")).take(2000)
     const converted = convertedAll.filter((c) => !c.isArchived && (c.closedAt ?? 0) >= since)
+    const ordered = (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "ordered")).take(1000)).filter((c) => !c.isArchived).length
+    const lost = (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "lost")).take(1000)).filter((c) => !c.isArchived).length
+    const archivedRows = await ctx.db.query("checkouts").withIndex("by_archived", (q) => q.eq("isArchived", true)).take(1000)
+    const recovered = convertedAll.slice(0, 1000).filter((c) => !c.isArchived)
+    // Tab numbers for the chosen days (the same rows each tab's list shows). With no range they equal the old numbers.
+    const closedIn = async (status: string) => from === undefined ? null : (await closedBetween(ctx, status, from, to, 1000)).filter((c) => !c.isArchived)
+    const convIn = await closedIn("converted")
+    const openIn = open.filter((c) => inRange(c.shopCreatedAt, openFrom, openTo))
+    const tabs = {
+      new: openIn.filter((c) => c.callCount === 0).length,
+      followup: openIn.filter((c) => c.callCount > 0).length,
+      converted: convIn ? convIn.length : recovered.length,
+      ordered: from === undefined ? ordered : (await closedIn("ordered"))!.length,
+      lost: from === undefined ? lost : (await closedIn("lost"))!.length,
+      archived: archivedRows.filter((c) => inRange(c.archivedAt ?? c.shopUpdatedAt, from, to)).length,
+      // money won back by calls in the chosen days (null when no day is chosen)
+      recoveredValue: convIn ? convIn.reduce((s2, c) => s2 + c.total, 0) : null,
+    }
     return {
       new: open.filter((c) => c.callCount === 0).length,
       followup: open.filter((c) => c.callCount > 0).length,
@@ -369,11 +405,12 @@ export const counts = query({
       recovered30d: converted.length,
       // tab numbers (capped so the page stays light; shows 999+)
       // same first-1000 slice as before, taken from the list already read above (one read instead of two)
-      recovered: convertedAll.slice(0, 1000).filter((c) => !c.isArchived).length,
-      ordered: (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "ordered")).take(1000)).filter((c) => !c.isArchived).length,
-      lost: (await ctx.db.query("checkouts").withIndex("by_status", (q) => q.eq("status", "lost")).take(1000)).filter((c) => !c.isArchived).length,
-      archived: (await ctx.db.query("checkouts").withIndex("by_archived", (q) => q.eq("isArchived", true)).take(1000)).length,
+      recovered: recovered.length,
+      ordered,
+      lost,
+      archived: archivedRows.length,
       recoveredValue30d: converted.reduce((s2, c) => s2 + c.total, 0),
+      tabs,
     }
   },
 })
