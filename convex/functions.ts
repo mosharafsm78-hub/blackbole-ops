@@ -7,11 +7,14 @@ import { orderStatsTrigger } from "./stats"
 import { markDirty } from "./shopifyStock"
 import { bustPlanCaches } from "./cacheBust"
 import { registerInvMeta } from "./invMeta"
+import { registerOrderFind } from "./orderFind"
 
 const triggers = new Triggers<DataModel>()
 triggers.register("orders", orderStatsTrigger)
 // Inventory page summary: kept in step with every product / size change (convex/invMeta.ts)
 registerInvMeta(triggers)
+// Order search helper: one tiny row per order, kept in step with every order change (convex/orderFind.ts)
+registerOrderFind(triggers)
 // live stock → Shopify: stock rows changing, or orders entering/leaving Pending / On Hold
 triggers.register("stock", async (ctx, ch) => {
   if (ch.oldDoc?.available !== ch.newDoc?.available) await markDirty(ctx, [ch.newDoc?.variantId ?? ch.oldDoc?.variantId])

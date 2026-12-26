@@ -5574,5 +5574,12 @@
     "args": {
       "invoiceNo": 13238
     }
+  },
+  {
+    "id": "2026-12-27-order-search-helper",
+    "fn": "orderFindJobs:start",
+    "args": {
+      "mode": "backfill"
+    }
   }
 ]

@@ -3,7 +3,7 @@
 name: tests
 on:
   push:
-    branches: [main]
+    branches: [main, "perf/**"]
   pull_request:
 jobs:
   test:
@@ -17,3 +17,5 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx vitest run
+      - name: typecheck (convex functions)
+        run: npx tsc --noEmit -p . 2>&1 | tail -40

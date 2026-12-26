@@ -1,4 +1,5 @@
 import { variantLabel } from "./catalog"
+import { FIND_WINDOW, findInWindow, orderFindReady } from "./orderFind"
 import { v, ConvexError } from "convex/values"
 import { paginationOptsValidator } from "convex/server"
 import { internal } from "./_generated/api"
@@ -672,7 +673,10 @@ async function findOrders(ctx: QueryCtx, term: string) {
   else if (/^so-?\d+$/i.test(t)) rows = await ctx.db.query("orders").withIndex("by_invoice_code", (q) => q.eq("invoiceCode", t.toUpperCase().replace(/^SO-?/, "SO-"))).collect()
   else if (Number.isFinite(num) && num > 0) {
     rows = await ctx.db.query("orders").withIndex("by_invoice", (q) => q.eq("invoiceNo", num)).collect()
-    if (!rows.length) rows = (await ctx.db.query("orders").withIndex("by_created").order("desc").take(4000)).filter((o) => o.externalName === `#${num}` || o.externalName === String(num))
+    // website order number ("#31197" or "31197"): straight from its index (was: reading the newest 4,000 orders, ~6 s)
+    if (!rows.length) {
+      for (const name of [`#${num}`, String(num)]) rows.push(...(await ctx.db.query("orders").withIndex("by_external_name", (q) => q.eq("externalName", name)).collect()))
+    }
   }
   if (!rows.length) {
     const byConsignment = await ctx.db.query("orders").withIndex("by_consignment", (q) => q.eq("consignmentId", t)).collect()
@@ -684,7 +688,10 @@ async function findOrders(ctx: QueryCtx, term: string) {
   }
   if (!rows.length && !/\s/.test(t)) {
     const low = t.toLowerCase()
-    rows = (await ctx.db.query("orders").withIndex("by_created").order("desc").take(1500)).filter(
+    // name contains / SKU equals / consignment contains, over the newest 1,500 orders: read from the tiny search rows
+    // (convex/orderFind.ts) — same matches, ~0.2 s instead of ~2.5 s. Until they are filled, the old full read.
+    if (await orderFindReady(ctx)) return await findInWindow(ctx, low, 100)
+    rows = (await ctx.db.query("orders").withIndex("by_created").order("desc").take(FIND_WINDOW)).filter(
       (o) => o.customerName.toLowerCase().includes(low) || o.items.some((i) => i.sku.toLowerCase() === low) || (o.consignmentId ?? "").toLowerCase().includes(low),
     )
   }

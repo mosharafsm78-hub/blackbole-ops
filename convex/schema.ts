@@ -787,6 +787,19 @@ export default defineSchema({
     aiLog: v.array(v.object({ at: v.number(), text: v.string() })),
   }).index("by_key", ["key"]).index("by_status", ["status", "lastSeen"]),
 
+  // Order search helper: one tiny row per order (lower-case customer name, consignment, SKUs), kept in step with
+  // every order change by triggers (convex/orderFind.ts). The search box's "contains" fallback reads these
+  // ~150-byte rows instead of 1,500 full orders (that took ~2.5 s, and ~9 s with the old website-number scan).
+  orderFind: defineTable({
+    orderId: v.id("orders"),
+    createdAt: v.number(),
+    oct: v.number(), // the order's own creation time, so ties on createdAt sort exactly like the orders table
+    n: v.string(), // customer name, lower case
+    c: v.optional(v.string()), // consignment id, lower case
+    k: v.array(v.string()), // item SKUs, lower case
+    d: v.optional(v.boolean()), // order is deleted (kept so the newest-1500 window matches the orders table)
+  }).index("by_order", ["orderId"]).index("by_created", ["createdAt", "oct"]),
+
   // Inventory page summary: one small row per product (name, on/off, and per size SKU, label, prices, on/off and
   // stock per location), kept in step with products, variants and stock by triggers. See convex/invMeta.ts.
   invMeta: defineTable({
