@@ -110,7 +110,7 @@ function ScanPage() {
         />
         {isReturn && (
           <div className="mt-3" data-testid="scan-return-reason">
-            <div className="mb-1.5 text-xs font-medium">Why did it come back? <span className="font-normal text-muted-foreground">Tap one, then scan. Not needed if the call team already logged a reason.</span></div>
+            <div className="mb-1.5 text-xs font-medium">Why did it come back? <span className="font-normal text-muted-foreground">Optional. Just scan; customer care and Pathao give the reason.</span></div>
             <div className="flex flex-wrap gap-1.5">
               {SCAN_RETURN_REASONS.map((r) => (
                 <button key={r} type="button" onClick={() => { setWhy(why === r ? "" : r); input.current?.focus() }}

@@ -996,7 +996,7 @@ export const fastAction = mutation({
         already = { at: ev?.at ?? order.statusChangedAt ?? order.updatedAt, by: ev?.byName ?? "" }
         error = `${label}: ALREADY ${STATUS_LABEL[to]}`
       } else if (!hasPerm(me.perms, moveKey(order.status as OrderStatus, to))) error = `${label}: not allowed`
-      else if (returnReasonMissing(to, order.reason, reason)) error = `${label}: pick a return reason first`
+      // Return scan never asks for a reason: reasons come from customer care and Pathao (Emon, 27 Dec)
       else {
         // a reason the call team already logged is kept; the scan's one-tap reason only fills a missing one
         const r = (to === "returned" || to === "damaged") && isRealReason(order.reason) ? undefined : reason
