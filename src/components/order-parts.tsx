@@ -357,7 +357,8 @@ export function CallDialog({
 }
 
 // ---------------- Status change dialog ----------------
-export const NEEDS_REASON: OrderStatus[] = ["cancelled", "on_hold", "pending_returned", "returned", "damaged"]
+// "Returned" (parcel received back) needs no reason: customer care and Pathao give it (Emon, 27 Dec)
+export const NEEDS_REASON: OrderStatus[] = ["cancelled", "on_hold", "pending_returned", "damaged"]
 // Reason vocabulary lives in convex/rules so the dialog and the mutation agree on it.
 export { CANCEL_REASONS, HOLD_REASONS, reasonPresets } from "@/convex/rules"
 export const EXCHANGE_REASONS = ["Wrong size delivered", "Wrong item delivered", "Doesn't fit", "Defective / damaged", "Customer wants a different colour/style", "Other"]

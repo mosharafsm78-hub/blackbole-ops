@@ -260,6 +260,34 @@ describe("Operation Delta Force", () => {
     expect(ov.account).toMatchObject({ paid: 1, fromParcels: 1, paidAmount: 1600 })
   })
 
+  it("a returned exchange parcel's pair goes into the main warehouse's stock, scanned or marked by hand, without a reason", async () => {
+    const { t, as, dhaka, knitVar } = await setup()
+    const exDhaka = await t.run((ctx) => ctx.db.insert("locations", { name: "Blackbole Exchange Dhaka", active: true, noCourier: true }))
+    const mk = async (phone: string) => {
+      const o = await order(as, dhaka, [{ variantId: knitVar, qty: 1 }], phone)
+      await t.run(async (ctx) => {
+        await ctx.db.patch(o.orderId as Id<"orders">, { locationId: exDhaka, isExchange: true, status: "in_transit", reason: undefined })
+        const st = await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", knitVar).eq("locationId", exDhaka)).unique()
+        if (st) await ctx.db.patch(st._id, { inTransit: st.inTransit + 1 })
+        else await ctx.db.insert("stock", { variantId: knitVar, locationId: exDhaka, available: -1, processing: 0, inTransit: 1, returning: 0, damaged: 0 })
+      })
+      return o.orderId as Id<"orders">
+    }
+    const stockAt = (loc: Id<"locations">) => t.run(async (ctx) => (await ctx.db.query("stock").withIndex("by_variant_location", (q) => q.eq("variantId", knitVar).eq("locationId", loc)).unique())?.available ?? 0)
+    const before = await stockAt(dhaka)
+    const a = await mk("01711000201")
+    const inv = (await t.run((ctx) => ctx.db.get(a)))!.invoiceNo
+    const r = await as.mutation(api.orders.fastAction, { codes: [String(inv)], to: "returned" })
+    expect(r.errors).toEqual([])
+    expect(await stockAt(dhaka)).toBe(before + 1)
+    expect(await stockAt(exDhaka)).toBe(-1) // inTransit -1 → available +1, then that pair moved to Dhaka
+    // marked Returned by hand, no reason given
+    const b = await mk("01711000202")
+    const res = await as.mutation(api.orders.changeStatus, { ids: [b], to: "returned" })
+    expect(res.errors).toEqual([])
+    expect(await stockAt(dhaka)).toBe(before + 2)
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     expect(((await as.query(api.orders.counts, {})) as any).delta).toBeUndefined()

@@ -154,6 +154,40 @@ export async function moveOrderStock(
   }
 }
 
+/** The main warehouse an exchange warehouse belongs to: same city (Dhaka with Dhaka, CTG/Chattogram with CTG), else
+ *  the default warehouse. Never another exchange warehouse or an outlet. */
+export async function mainWarehouseFor(ctx: QueryCtx, ex: Doc<"locations">) {
+  const city = (n: string) => (/dhaka/i.test(n) ? "dhaka" : /ctg|chitt|chatt/i.test(n) ? "ctg" : null)
+  const all = (await ctx.db.query("locations").collect()).filter((l) => l.active && !l.noCourier && !l.isOutlet)
+  const c = city(ex.name)
+  // the warehouse that sells online first (linked to Shopify), then one Pathao picks up from, then one named a warehouse
+  const rank = (l: Doc<"locations">) => (l.shopifyLocationId ? 4 : 0) + (l.pathaoStoreId ? 2 : 0) + (/warehouse/i.test(l.name) ? 1 : 0)
+  const same = c ? all.filter((l) => city(l.name) === c).sort((a, b) => rank(b) - rank(a)) : []
+  return same[0] || all.find((l) => l.isDefault) || null
+}
+
+/** A returned exchange parcel was received back: its pairs go into the main warehouse's stock (Emon, 27 Dec), not the
+ *  exchange warehouse, so they can be sold again online. Runs once per order (marked in the order's log). */
+export async function exchangeReturnToMain(ctx: MutationCtx, order: Doc<"orders">, byName: string) {
+  const ex = await ctx.db.get(order.locationId)
+  if (!ex || !ex.noCourier || ex.isOutlet) return null
+  const main = await mainWarehouseFor(ctx, ex)
+  if (!main) return null
+  const tag = "Returned pairs moved to main stock"
+  const done = (await ctx.db.query("orderEvents").withIndex("by_order", (q) => q.eq("orderId", order._id)).collect()).some((e) => e.text.startsWith(tag))
+  if (done) return null
+  const reason = `Order ${invoiceLabel(order)}: exchange return received, moved from ${ex.name} to ${main.name}`
+  let pairs = 0
+  for (const item of order.items) {
+    if (!item.variantId || item.qty <= 0) continue
+    await bumpStock(ctx, { variantId: item.variantId, locationId: ex._id, bucket: "available", change: -item.qty, reason, byName, orderId: order._id })
+    await bumpStock(ctx, { variantId: item.variantId, locationId: main._id, bucket: "available", change: item.qty, reason, byName, orderId: order._id })
+    pairs += item.qty
+  }
+  if (pairs) await logOrder(ctx, order._id, `${tag}: ${pairs} pair${pairs === 1 ? "" : "s"} from ${ex.name} to ${main.name}`, byName)
+  return pairs ? main.name : null
+}
+
 export async function logOrder(
   ctx: MutationCtx,
   orderId: Id<"orders">,

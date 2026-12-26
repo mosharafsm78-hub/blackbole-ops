@@ -15,7 +15,7 @@ import {
   computePurchaseCost, currentStaff, defaultLocation, defaultPartner, emitOrderEvent, getSetting, invoiceLabel, logOrder,
   hasPreOrderItem, moveOrderStock, preOrderOrigin, nextCounter, notify, pathaoBookAt, requirePerm,
 } from "./lib"
-import { variantPhoto } from "./lib"
+import { exchangeReturnToMain, variantPhoto } from "./lib"
 import { MISSION, deltaTabFilter, missionMatch, otherPairsAtMission, readyPartner } from "./mission"
 import {
   ACCOUNTABILITY_ROUTING, CSAT_FOLLOWUP_OUTCOMES, HOLD_CHIPS, holdBucket, EXCHANGE_SUBS, STATUS_BUCKET, STATUS_LABEL, STATUS_TABS, TRANSITIONS, canTransition, hasPerm, isRealReason, moveKey, returnReasonMissing, normalizePhone, orderTotals,
@@ -758,6 +758,8 @@ export async function applyStatus(ctx: MutationCtx, order: Doc<"orders">, to: Or
     await logOrder(ctx, order._id, `Has a pre-order product (${poFrom === "china" ? "China" : "Bangladesh"}) — moved to Pre-Order instead of Approved`, byName)
   }
   await moveOrderStock(ctx, order, from, to, byName)
+  // a returned exchange parcel's pairs go back into the main warehouse's stock (Emon, 27 Dec)
+  if (to === "returned" && STATUS_BUCKET[from] !== "available") await exchangeReturnToMain(ctx, order, byName)
   await updateCustomerStats(ctx, order, from, to)
   const now = Date.now()
   const patch: Partial<Doc<"orders">> = { status: to, statusChangedAt: now, updatedAt: now }
@@ -944,7 +946,8 @@ export const changeStatus = mutation({
         errors.push(`${invoiceLabel(order)}: you can't move ${STATUS_LABEL[order.status as OrderStatus]} → ${STATUS_LABEL[to]}`)
         continue
       }
-      if (returnReasonMissing(to, order.reason, reason)) {
+      // marking a parcel Returned (received back) never needs a reason: customer care and Pathao give it (Emon, 27 Dec)
+      if (to !== "returned" && returnReasonMissing(to, order.reason, reason)) {
         errors.push(`${invoiceLabel(order)}: pick a return reason first`)
         continue
       }
@@ -2063,5 +2066,15 @@ export const fixReturnPayments = internalMutation({
       }
     }
     return { fixed }
+  },
+})
+
+/** One-time: an exchange return already scanned before the main-stock rule (BB-13238, 27 Dec) — move its pairs. */
+export const exchangeReturnToMainFor = internalMutation({
+  args: { invoiceNo: v.number() },
+  handler: async (ctx, { invoiceNo }) => {
+    const o = await ctx.db.query("orders").withIndex("by_invoice", (q) => q.eq("invoiceNo", invoiceNo)).first()
+    if (!o || o.status !== "returned") return { done: false, why: o ? `status ${o.status}` : "not found" }
+    return { done: true, to: await exchangeReturnToMain(ctx, o, "System") }
   },
 })
