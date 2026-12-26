@@ -67,8 +67,8 @@ describe("order search helper", () => {
     })
     const before: Record<string, string[]> = {}
     for (const term of TERMS) before[term] = (await as.query(api.orders.search, { term })).map((r: any) => r._id)
-    expect(before["rahim"].sort()).toEqual([ids[0], ids[2]].sort())
-    expect(before["bb-hss-41"].sort()).toEqual([ids[0], ids[2]].sort())
+    expect([...before["rahim"]].sort()).toEqual([ids[0], ids[2]].sort())
+    expect([...before["bb-hss-41"]].sort()).toEqual([ids[0], ids[2]].sort())
     expect(before["dl2612"]).toEqual([ids[0]])
     expect(before["#31197"]).toEqual([ids[0]])
     expect(before["31198"]).toEqual([ids[3]])
@@ -79,10 +79,6 @@ describe("order search helper", () => {
     expect(ready).not.toBeNull()
     for (const term of TERMS) {
       const got = (await as.query(api.orders.search, { term })).map((r: any) => r._id)
-      if (JSON.stringify(got) !== JSON.stringify(before[term])) {
-        const info = await t.run(async (ctx) => Promise.all([...got].map(async (id: any) => { const o: any = await ctx.db.get(id); return [id, o.createdAt, o._creationTime, o.customerName] })))
-        console.log("DEBUG", term, JSON.stringify(before[term]), JSON.stringify(info))
-      }
       expect(got).toEqual(before[term])
       expect((await as.query(api.orders.list, { tab: "all", search: term, limit: 100 }))!.rows.map((r: any) => r._id)).toEqual(before[term])
     }
