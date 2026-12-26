@@ -972,6 +972,8 @@ export const syncMoney = internalAction({
     const accountErrors: string[] = []
     for (const partnerId of accounts) {
     try {
+    // invoices named on the parcels (id → Pathao's billing status and date), to catch any the invoice list leaves out
+    const seen = new Map<string, { billing: string; at?: number }>()
     // 1) parcels: link to orders, billing status
     for (let page = 1; page <= 60; page++) {
       const res = await merchantGet(ctx, `${MB}/orders/all?transfer_status=4&archive=0&page=${page}&limit=100`, partnerId)
@@ -985,6 +987,7 @@ export const syncMoney = internalAction({
         amount: Number.isFinite(Number(p.order_amount)) ? Number(p.order_amount) : undefined, type: p.order_type ? String(p.order_type) : undefined,
         phone: (p.recipient_phone ?? p.receiver_phone ?? p.customer_phone) ? String(p.recipient_phone ?? p.receiver_phone ?? p.customer_phone) : undefined,
       })).filter((r) => r.cid && r.cid !== "undefined")
+      for (const r of rows) if (r.invoiceId && !seen.has(r.invoiceId)) seen.set(r.invoiceId, { billing: r.billing ?? "", at: r.billingAt })
       const r = await ctx.runMutation(internal.pathao.applyParcels, { rows })
       parcels += rows.length; linked += r.linked; updated += r.updated
       const oldest = Math.min(...list.map((p) => utc(p.order_created_at) ?? Date.now()))
@@ -1024,6 +1027,36 @@ export const syncMoney = internalAction({
         for (const o of toPaid) if (await moveTo(ctx, o.id, o.status as OrderStatus, "delivered_paid", `Pathao paid (invoice ${id})`)) paidMoved++
       }
       if (tooOld) break
+    }
+    // 3) invoices the parcels name but the invoice list didn't return (seen on the Delta Force account, 26 Dec: 5 of its
+    //    12 invoices were missing). Read each one's breakdown and add it up from its lines.
+    const ids = [...seen.keys()]
+    const knownAll: Record<string, string> = ids.length ? await ctx.runQuery(internal.pathao.knownInvoices, { ids }) : {}
+    let extra = 0
+    for (const id of ids) {
+      const billing = seen.get(id)!.billing.toLowerCase() === "paid" ? "paid" : "unpaid"
+      if (knownAll[id] && (knownAll[id].toLowerCase() === "paid" || knownAll[id].toLowerCase() === billing)) continue
+      if (extra >= 40) break // the rest on the next run
+      extra++
+      const br = await merchantGet(ctx, `${MB}/monetary/invoices/${encodeURIComponent(id)}/breakdown`, partnerId)
+      const raw: any[] = br.ok ? (br.json?.data ?? []) : []
+      if (!raw.length) continue
+      const lines = raw.map((l: any) => ({
+        cid: String(l.consignment_id), mid: l.merchant_order_id ? String(l.merchant_order_id) : undefined, type: String(l.invoice_type ?? ""),
+        collected: Number(l.collected_amount) || 0, payout: Number(l.payout) || 0, fee: Number(l.final_fee) || 0,
+      }))
+      const num = (k: string) => raw.reduce((t: number, l: any) => t + (Number(l[k]) || 0), 0)
+      const toPaid: { id: Id<"orders">; status: string }[] = await ctx.runMutation(internal.pathao.applyInvoice, {
+        inv: {
+          invoiceId: id, createdAt: seen.get(id)!.at ?? Date.now(),
+          collected: lines.reduce((t, l) => t + l.collected, 0), deliveryFee: num("delivery_fee"), codFee: num("cod_fee"), discount: num("discount"),
+          totalFee: lines.reduce((t, l) => t + l.fee, 0), receivable: lines.reduce((t, l) => t + l.payout, 0), status: billing,
+        },
+        lines,
+        partnerId: partnerId ?? undefined,
+      })
+      invoices++
+      for (const o of toPaid) if (await moveTo(ctx, o.id, o.status as OrderStatus, "delivered_paid", `Pathao paid (invoice ${id})`)) paidMoved++
     }
     } catch (e) {
       // one account failing (e.g. a partner's login not working) never stops the others
