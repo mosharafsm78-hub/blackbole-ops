@@ -242,7 +242,7 @@ describe("Operation Delta Force", () => {
     const now = Date.now()
     await t.run(async (ctx) => {
       // a: delivered and already on a Pathao invoice; b: delivered, not paid yet, ৳200 paid online first; c: on hold after approval
-      await ctx.db.patch(a.orderId as Id<"orders">, { status: "delivered_paid", deliveryPartnerId: mp, consignmentId: "DB1", shippedAt: now, courierCollected: 1670, courierInvoiceId: "INV1", paidAmount: 1670, due: 0, approvedAt: now })
+      await ctx.db.patch(a.orderId as Id<"orders">, { status: "delivered_paid", deliveryPartnerId: mp, consignmentId: "DB1", shippedAt: now, courierCollected: 1670, courierInvoiceId: "INV1", courierPaid: true, courierCost: 70, paidAmount: 1670, due: 0, approvedAt: now })
       await ctx.db.insert("payments", { orderId: a.orderId as Id<"orders">, method: "Cash On Delivery", amount: 1670, byName: "Pathao sync", at: now })
       await ctx.db.patch(b.orderId as Id<"orders">, { status: "delivered_due", deliveryPartnerId: mp, consignmentId: "DB2", shippedAt: now, paidAmount: 1670, due: 0, approvedAt: now })
       await ctx.db.insert("payments", { orderId: b.orderId as Id<"orders">, method: "bKash", amount: 200, byName: "Emon", at: now })
@@ -256,6 +256,8 @@ describe("Operation Delta Force", () => {
     expect(ov.todayRow.confirmed + ov.todayRow.waiting + ov.todayRow.cancelled).toBe(ov.todayRow.orders)
     const todayRow = ov.dispatch.rows.find((r: any) => r.day === today())
     expect(todayRow).toMatchObject({ parcels: 2, cod: 1670 + 1470 })
+    // Pathao paid parcel a (its sheet not readable): payout added up from the parcel = collected − fee
+    expect(ov.account).toMatchObject({ paid: 1, fromParcels: 1, paidAmount: 1600 })
   })
 
   it("no mission set up: orders are made exactly as before", async () => {

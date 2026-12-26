@@ -156,7 +156,7 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
             label="Paid to us by Pathao"
             value={taka(data.account ? data.account.paidAmount : data.totals.payout)}
             hint={data.account
-              ? `${data.account.paid} payouts on BlackBole 2.0${data.account.lastPaidAt ? `, last on ${new Date(data.account.lastPaidAt + 6 * 3600000).toISOString().slice(8, 10)} Dec` : ""}${data.totals.unpaidParcels ? ` · not paid yet for ${data.totals.unpaidParcels} delivered (${taka(data.totals.unpaidCash)})` : ""}`
+              ? `${data.account.paid} payouts on BlackBole 2.0${data.account.fromParcels ? ` (${data.account.fromParcels} added up from Pathao's paid parcels, as Pathao doesn't share those sheets yet)` : ""}${data.account.lastPaidAt ? `, last on ${new Date(data.account.lastPaidAt + 6 * 3600000).toISOString().slice(8, 10)} Dec` : ""}${data.totals.unpaidParcels ? ` · not paid yet for ${data.totals.unpaidParcels} delivered (${taka(data.totals.unpaidCash)})` : ""}`
               : `${data.totals.paidParcels} parcels paid`}
           />
         </div>

@@ -542,7 +542,7 @@ export const overview = query({
         d.delivered++; delivered++; deliveredValue += o.total
         const cash = door.get(o._id as string) ?? 0
         codCollected += cash
-        if (!o.courierInvoiceId) { unpaidParcels++; unpaidCash += cash }
+        if (!o.courierPaid) { unpaidParcels++; unpaidCash += cash }
       }
       if (RETURNED.has(o.status)) { d.returned++; returned++; returnCash += o.courierCollected ?? 0 }
       if (o.courierPaid) { payout += o.courierPayout ?? 0; paidParcels++ }
@@ -604,16 +604,31 @@ export const overview = query({
     }
 
     // the mission Pathao account's own invoices (payouts)
-    let acct: { paid: number; paidAmount: number; owed: number; owedAmount: number; fees: number; lastPaidAt: number | null } | null = null
+    let acct: { paid: number; paidAmount: number; owed: number; owedAmount: number; fees: number; lastPaidAt: number | null; fromParcels: number } | null = null
     if (cfg.partnerId) {
       const inv = (await ctx.db.query("pathaoInvoices").withIndex("by_created", (q) => q.gte("createdAt", from)).collect()).filter((i) => i.partnerId === cfg.partnerId)
       const paid = inv.filter((i) => i.status.toLowerCase() === "paid")
       const owed = inv.filter((i) => i.status.toLowerCase() !== "paid")
+      // Pathao marks a parcel paid and names its payout sheet on the parcel list, but since 24 Dec its system refuses
+      // Ops the newest sheets themselves (403). For those, each paid parcel's payout = cash collected − Pathao's fee.
+      const stored = new Set(inv.map((i) => i.invoiceId))
+      const extraIds = new Set<string>()
+      let extraAmount = 0, extraLast = 0
+      const onAccount = await ctx.db.query("orders").withIndex("by_shipped", (q) => q.gte("shippedAt", from)).collect()
+      for (const o of onAccount) {
+        if (o.deletedAt || o.deliveryPartnerId !== cfg.partnerId || !o.courierPaid || !o.courierInvoiceId || stored.has(o.courierInvoiceId)) continue
+        const collected = DELIVERED.has(o.status) ? await doorCash(ctx, o) : RETURNED.has(o.status) ? (o.courierCollected ?? 0) : null
+        if (collected == null) continue
+        extraIds.add(o.courierInvoiceId)
+        extraAmount += collected - (o.courierCost ?? 0)
+        extraLast = Math.max(extraLast, o.courierPaidAt ?? 0)
+      }
+      const lastStored = paid.reduce<number>((x, i) => Math.max(x, i.createdAt), 0)
       acct = {
-        paid: paid.length, paidAmount: paid.reduce((x, i) => x + i.receivable, 0),
+        paid: paid.length + extraIds.size, paidAmount: paid.reduce((x, i) => x + i.receivable, 0) + Math.round(extraAmount * 100) / 100, fromParcels: extraIds.size,
         owed: owed.length, owedAmount: owed.reduce((x, i) => x + i.receivable, 0),
         fees: inv.reduce((x, i) => x + i.totalFee, 0),
-        lastPaidAt: paid.reduce<number | null>((x, i) => Math.max(x ?? 0, i.createdAt), null),
+        lastPaidAt: Math.max(lastStored, extraLast) || null,
       }
     }
 
