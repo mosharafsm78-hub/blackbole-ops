@@ -232,6 +232,32 @@ describe("Operation Delta Force", () => {
     void k2
   })
 
+  it("cash Pathao collected counts every delivered order (not only paid ones); dispatch keeps the booked amount", async () => {
+    const { t, as, ctg, dhaka, knitVar, knitProduct } = await setup()
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: today() })
+    const mp = (await as.mutation(api.mission.ensurePartner, {})) as Id<"deliveryPartners">
+    const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000101")
+    const b = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000102")
+    const c = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000103")
+    const now = Date.now()
+    await t.run(async (ctx) => {
+      // a: delivered and already on a Pathao invoice; b: delivered, not paid yet, ৳200 paid online first; c: on hold after approval
+      await ctx.db.patch(a.orderId as Id<"orders">, { status: "delivered_paid", deliveryPartnerId: mp, consignmentId: "DB1", shippedAt: now, courierCollected: 1670, courierInvoiceId: "INV1", paidAmount: 1670, due: 0, approvedAt: now })
+      await ctx.db.insert("payments", { orderId: a.orderId as Id<"orders">, method: "Cash On Delivery", amount: 1670, byName: "Pathao sync", at: now })
+      await ctx.db.patch(b.orderId as Id<"orders">, { status: "delivered_due", deliveryPartnerId: mp, consignmentId: "DB2", shippedAt: now, paidAmount: 1670, due: 0, approvedAt: now })
+      await ctx.db.insert("payments", { orderId: b.orderId as Id<"orders">, method: "bKash", amount: 200, byName: "Emon", at: now })
+      await ctx.db.insert("payments", { orderId: b.orderId as Id<"orders">, method: "Cash On Delivery", amount: 1470, byName: "Pathao sync", at: now })
+      await ctx.db.patch(c.orderId as Id<"orders">, { status: "on_hold", approvedAt: now })
+    })
+    const ov: any = await as.query(api.mission.overview, {})
+    expect(ov.totals.codCollected).toBe(1670 + 1470)
+    expect(ov.totals).toMatchObject({ delivered: 2, unpaidParcels: 1, unpaidCash: 1470, confirmed: 2 })
+    // orders = confirmed + waiting + cancelled
+    expect(ov.todayRow.confirmed + ov.todayRow.waiting + ov.todayRow.cancelled).toBe(ov.todayRow.orders)
+    const todayRow = ov.dispatch.rows.find((r: any) => r.day === today())
+    expect(todayRow).toMatchObject({ parcels: 2, cod: 1670 + 1470 })
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     expect(((await as.query(api.orders.counts, {})) as any).delta).toBeUndefined()

@@ -5559,5 +5559,13 @@
     "args": {
       "target": 251
     }
+  },
+  {
+    "id": "2026-12-26-flyknit-real-cost",
+    "fn": "catalog:setPurchasePriceBySku",
+    "args": {
+      "skuPrefix": "BB-SN-ZFKM-",
+      "price": 369.61
+    }
   }
 ]

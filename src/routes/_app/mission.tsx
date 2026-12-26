@@ -147,11 +147,17 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Stat label="Orders" value={data.totals.orders} hint={`${data.totals.pairs} pairs · ${data.totals.confirmed} confirmed · ${data.totals.cancelled} cancelled`} />
           <Stat label="Delivered" value={data.totals.delivered} hint={`${data.totals.returned} returned · ${data.totals.inTransit} on the way${data.totals.deliveryRate != null ? ` · ${data.totals.deliveryRate}% delivered` : ""}`} tone="green" />
-          <Stat label="Cash Pathao collected" value={taka(data.totals.codCollected)} hint={`Delivered orders worth ${taka(data.totals.deliveredValue)}`} />
+          <Stat
+            label="Cash Pathao collected"
+            value={taka(data.totals.codCollected)}
+            hint={`From ${data.totals.delivered} delivered orders worth ${taka(data.totals.deliveredValue)}${data.totals.deliveredValue - data.totals.codCollected >= 1 ? ` (${taka(data.totals.deliveredValue - data.totals.codCollected)} was paid online before delivery)` : ""}`}
+          />
           <Stat
             label="Paid to us by Pathao"
-            value={taka(data.totals.payout)}
-            hint={data.account ? `${data.account.paid} payouts from the mission account${data.account.owed ? ` · ${taka(data.account.owedAmount)} still owed` : ""}` : `${data.totals.paidParcels} parcels paid`}
+            value={taka(data.account ? data.account.paidAmount : data.totals.payout)}
+            hint={data.account
+              ? `${data.account.paid} payouts on BlackBole 2.0${data.account.lastPaidAt ? `, last on ${new Date(data.account.lastPaidAt + 6 * 3600000).toISOString().slice(8, 10)} Dec` : ""}${data.totals.unpaidParcels ? ` · not paid yet for ${data.totals.unpaidParcels} delivered (${taka(data.totals.unpaidCash)})` : ""}`
+              : `${data.totals.paidParcels} parcels paid`}
           />
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
@@ -166,12 +172,13 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
         <div className="grid gap-3 xl:grid-cols-2">
           {data.stock.map((s) => {
             const real = s.sizes.reduce((x, z) => x + z.real, 0)
+            const held = s.sizes.reduce((x, z) => x + z.reserved, 0)
             const a = s.all, td = s.today
             return (
               <div key={s.productId} className="rounded-lg border bg-card p-3">
                 <div className="mb-2 flex items-baseline justify-between gap-2">
                   <div className="font-medium">{s.product.replace(/^BlackBole\s+/i, "")}</div>
-                  <div className="text-xs text-muted-foreground">{taka(s.price)} · {real} real pairs in stock</div>
+                  <div className="text-xs text-muted-foreground">{taka(s.price)} · {real + held} pairs in the warehouse ({real} free to sell, {held} held for orders)</div>
                 </div>
                 <div className="mb-2 grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-4">
                   <Fact k="Today" v={`${td.orders} orders · ${td.pairs} pairs`} />
@@ -185,7 +192,7 @@ function Body({ data, canProfit, partnerName, onLogin }: { data: Overview; canPr
                 </div>
                 <table className="w-full text-sm tabular-nums">
                   <thead className="text-left text-xs text-muted-foreground">
-                    <tr>{["Size", "Ordered", "Open", "Delivered", "Returned", "Cancelled", "Real stock", "Fake", "Reserved"].map((h, i) => <th key={h} className={cn("py-1 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
+                    <tr>{["Size", "Ordered", "Open", "Delivered", "Returned", "Cancelled", "Free to sell", "Fake", "Held for orders"].map((h, i) => <th key={h} className={cn("py-1 font-medium", i > 0 && "text-right")}>{h}</th>)}</tr>
                   </thead>
                   <tbody className="divide-y">
                     {s.sizes.map((z) => (
@@ -292,10 +299,14 @@ function DispatchLog({ d, today }: { d: Overview["dispatch"]; today: string }) {
     <section>
       <h2 className="mb-2 text-sm font-semibold">Dispatch log</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Parcels sent so far" value={d.sent} hint={d.target != null ? `of ${d.target} target` : "On BlackBole 2.0"} />
-        <Stat label="Left to send" value={d.left ?? "—"} tone={d.left === 0 ? "green" : undefined} />
+        <Stat label="Parcels sent so far" value={d.sent} hint={d.target != null ? `Target ${d.target}` : "On BlackBole 2.0"} />
+        {d.target != null && d.left === 0 ? (
+          <Stat label="Target" value="Reached" hint={`${d.sent - d.target} parcels over the ${d.target} target`} tone="green" />
+        ) : (
+          <Stat label="Left to send" value={d.left ?? "—"} />
+        )}
         <Stat label="Days left" value={d.daysLeft} />
-        <Stat label="Needed per day" value={d.perDay ?? "—"} hint={d.perDay != null ? `to reach ${d.target} by the last day` : undefined} tone={d.perDay != null && d.daysLeft > 0 ? "amber" : undefined} />
+        <Stat label="Average per day" value={(() => { const done = d.rows.filter((r) => r.day < today || (r.day === today && r.parcels > 0)); return done.length ? Math.round(done.reduce((x, r) => x + r.parcels, 0) / done.length) : "—" })()} hint={d.left ? `${d.perDay} a day needed to reach ${d.target}` : "parcels a day so far"} tone={d.left ? "amber" : undefined} />
       </div>
       <div className="mt-2 overflow-x-auto rounded-lg border bg-card">
         <table className="w-full text-sm tabular-nums">
@@ -319,7 +330,10 @@ function DispatchLog({ d, today }: { d: Overview["dispatch"]; today: string }) {
           </tbody>
         </table>
       </div>
-      <p className="mt-1 text-xs text-muted-foreground">Parcels on the BlackBole 2.0 Pathao account, by the day they went to In Transit. Same as the Dispatch report's Delta Force option.</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Parcels on the BlackBole 2.0 Pathao account, by the day they went to In Transit, and the cash Pathao was asked to collect for them. Same as the Dispatch report's Delta Force option.
+        {d.earlier ? ` ${d.earlier} of them are Fly-Knit orders placed before ${dayName(d.rows[0]?.day ?? today)}, so they aren't in the mission's order counts below.` : ""}
+      </p>
     </section>
   )
 }

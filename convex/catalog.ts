@@ -846,6 +846,23 @@ export const setHandleBySku = internalMutation({
   },
 })
 
+/** Sets the purchase price (product cost per pair) of every size whose SKU starts with `skuPrefix`. Used when the
+ *  owner gives the real cost from his own records (Fly-Knit, 26 Dec: ৳3,72,300 + ৳4,700 freight for 1,020 pairs). */
+export const setPurchasePriceBySku = internalMutation({
+  args: { skuPrefix: v.string(), price: v.number() },
+  handler: async (ctx, a) => {
+    const pre = a.skuPrefix.trim().toUpperCase()
+    if (!(a.price > 0)) throw new ConvexError("Price must be above 0")
+    const out: { sku: string; from: number }[] = []
+    for (const vr of await ctx.db.query("variants").withIndex("by_sku", (q) => q.gte("sku", pre).lt("sku", pre + "\uffff")).collect()) {
+      if (vr.purchasePrice === a.price) continue
+      out.push({ sku: vr.sku, from: vr.purchasePrice })
+      await ctx.db.patch(vr._id, { purchasePrice: a.price })
+    }
+    return { changed: out }
+  },
+})
+
 /** Walks every order (newest first, 100 at a time) and renames the colour on the lines whose SKU starts with `skuPrefix`. */
 export const renameColourInOrders = internalMutation({
   args: { skuPrefix: v.string(), from: v.string(), to: v.string(), cursor: v.optional(v.string()) },

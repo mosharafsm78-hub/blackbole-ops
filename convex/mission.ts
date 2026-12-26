@@ -29,6 +29,19 @@ export const bdDay = (t: number) => new Date(t + BD).toISOString().slice(0, 10)
 export const dayStart = (day: string) => Date.parse(`${day}T00:00:00+06:00`)
 const bdHour = (t: number) => new Date(t + BD).getUTCHours()
 
+/** Money paid before delivery (online, bKash…): every payment except the "Cash On Delivery" one Pathao's sync adds
+ *  when the parcel is delivered. What Pathao collects at the door = order total − this (same as the Profit page). */
+async function paidBefore(ctx: QueryCtx, orderId: Id<"orders">) {
+  return (await ctx.db.query("payments").withIndex("by_order", (q) => q.eq("orderId", orderId)).collect())
+    .filter((p) => p.method !== "Cash On Delivery").reduce((t, p) => t + p.amount, 0)
+}
+/** Cash Pathao collected at the door for a delivered parcel: Pathao's own invoice figure when it has paid us for it,
+ *  otherwise the amount it was booked to collect. */
+async function doorCash(ctx: QueryCtx, o: Doc<"orders">) {
+  if (o.courierCollected != null) return o.courierCollected
+  return Math.max(0, o.total - (await paidBefore(ctx, o._id)))
+}
+
 export type MissionCfg = {
   name: string
   active: boolean
@@ -206,15 +219,17 @@ async function dispatchLog(ctx: QueryCtx, cfg: MissionCfg, today: string) {
   const days: string[] = []
   for (let t = Date.parse(`${cfg.startDay}T00:00:00Z`); t <= Date.parse(`${end}T00:00:00Z`); t += 86400000) days.push(new Date(t).toISOString().slice(0, 10))
   const per = new Map<string, { parcels: number; pairs: number; cod: number }>(days.map((d) => [d, { parcels: 0, pairs: 0, cod: 0 }]))
+  let earlier = 0 // parcels of Fly-Knit orders placed before the mission's first day (sent on its account)
   if (cfg.partnerId) {
     const shipped = await ctx.db.query("orders").withIndex("by_shipped", (q) => q.gte("shippedAt", dayStart(cfg.startDay)).lte("shippedAt", dayStart(end) + 86400000 - 1)).collect()
     for (const o of shipped) {
       if (o.deletedAt || o.status === "cancelled" || o.isExchange || o.deliveryPartnerId !== cfg.partnerId || !o.shippedAt) continue
       const x = per.get(bdDay(o.shippedAt))
       if (!x) continue
-      const itemDiscount = o.items.reduce((t, i) => t + (i.discount ?? 0), 0)
       x.parcels++; x.pairs += o.itemCount ?? o.items.reduce((t, i) => t + i.qty, 0)
-      x.cod += Math.max(0, o.subtotal + o.deliveryFee - o.discount - itemDiscount - o.paidAmount)
+      // what Pathao was asked to collect when the parcel went out (not today's due, which drops to 0 once delivered)
+      x.cod += Math.max(0, o.total - (await paidBefore(ctx, o._id)))
+      if (o.createdAt < dayStart(cfg.startDay)) earlier++
     }
   }
   const rows = days.map((day) => ({ day, ...per.get(day)!, cod: Math.round(per.get(day)!.cod) }))
@@ -224,7 +239,7 @@ async function dispatchLog(ctx: QueryCtx, cfg: MissionCfg, today: string) {
   const todaySent = per.get(today)?.parcels ?? 0
   const daysLeft = days.filter((d) => d > today || (d === today && todaySent === 0)).length
   const left = target == null ? null : Math.max(0, target - sent)
-  return { rows, sent, target, left, daysLeft, perDay: left != null && daysLeft ? Math.ceil(left / daysLeft) : null }
+  return { rows, sent, earlier, target, left, daysLeft, perDay: left != null && daysLeft ? Math.ceil(left / daysLeft) : null }
 }
 
 export const recheck = mutation({
@@ -453,7 +468,10 @@ export const overview = query({
     const rule = { orders: 0, within5: 0, late: 0, open: 0, minutesSum: 0, handled: 0 }
     const overdue: { id: Id<"orders">; invoice: string; customer: string; waitingMin: number }[] = []
     // confirmed = the team approved it (an order typed in already approved never passes Pending, so it has no approvedAt)
-    const isConfirmed = (o: Doc<"orders">) => !!o.approvedAt || !(WAITING.has(o.status) || o.status === "cancelled")
+    // Counted by where the order is now, so orders = confirmed + waiting + cancelled (an order put back on hold
+    // after approval is waiting, not confirmed).
+    const isConfirmed = (o: Doc<"orders">) => !(WAITING.has(o.status) || o.status === "cancelled")
+    // the 5-minute rule still times the first approval
     const handledAt = (o: Doc<"orders">) => o.approvedAt ?? (o.status === "cancelled" ? o.statusChangedAt : isConfirmed(o) ? o.createdAt : undefined)
 
     // per product, per size (pairs), cancel reasons, today hour by hour
@@ -473,10 +491,17 @@ export const overview = query({
       if (o.status === "ready_to_ship") c.packed++
       if (o.shippedAt || o.consignmentId) c.shipped++
       if (o.status === "in_transit") c.inTransit++
-      if (DELIVERED.has(o.status)) { c.delivered++; c.codCollected += o.total ? Math.round((o.courierCollected ?? 0) * (value / o.total)) : 0 }
+      if (DELIVERED.has(o.status)) { c.delivered++; c.codCollected += o.total ? Math.round((door.get(o._id as string) ?? 0) * (value / o.total)) : 0 }
       if (RETURNED.has(o.status)) c.returned++
     }
 
+    // cash Pathao collected at the door, per delivered order (and what it took from refusing customers on returns)
+    const door = new Map<string, number>()
+    for (const o of orders) {
+      if (DELIVERED.has(o.status)) door.set(o._id as string, await doorCash(ctx, o))
+      else if (RETURNED.has(o.status) && o.courierCollected) door.set(o._id as string, o.courierCollected)
+    }
+    let unpaidParcels = 0, unpaidCash = 0, returnCash = 0
     for (const o of orders) {
       const isToday = bdDay(o.createdAt) === today
       const lines = new Map<string, { pairs: number; value: number }>()
@@ -515,9 +540,11 @@ export const overview = query({
       if (o.status === "ready_to_ship") d.packed++
       if (DELIVERED.has(o.status)) {
         d.delivered++; delivered++; deliveredValue += o.total
-        codCollected += o.courierCollected ?? 0
+        const cash = door.get(o._id as string) ?? 0
+        codCollected += cash
+        if (!o.courierInvoiceId) { unpaidParcels++; unpaidCash += cash }
       }
-      if (RETURNED.has(o.status)) { d.returned++; returned++ }
+      if (RETURNED.has(o.status)) { d.returned++; returned++; returnCash += o.courierCollected ?? 0 }
       if (o.courierPaid) { payout += o.courierPayout ?? 0; paidParcels++ }
       if (o.courierCost != null) pathaoFee += o.courierCost
       if (TO_PACK.has(o.status)) toPack++
@@ -577,7 +604,7 @@ export const overview = query({
     }
 
     // the mission Pathao account's own invoices (payouts)
-    let acct: { paid: number; paidAmount: number; owed: number; owedAmount: number; fees: number } | null = null
+    let acct: { paid: number; paidAmount: number; owed: number; owedAmount: number; fees: number; lastPaidAt: number | null } | null = null
     if (cfg.partnerId) {
       const inv = (await ctx.db.query("pathaoInvoices").withIndex("by_created", (q) => q.gte("createdAt", from)).collect()).filter((i) => i.partnerId === cfg.partnerId)
       const paid = inv.filter((i) => i.status.toLowerCase() === "paid")
@@ -586,6 +613,7 @@ export const overview = query({
         paid: paid.length, paidAmount: paid.reduce((x, i) => x + i.receivable, 0),
         owed: owed.length, owedAmount: owed.reduce((x, i) => x + i.receivable, 0),
         fees: inv.reduce((x, i) => x + i.totalFee, 0),
+        lastPaidAt: paid.reduce<number | null>((x, i) => Math.max(x ?? 0, i.createdAt), null),
       }
     }
 
@@ -606,7 +634,8 @@ export const overview = query({
         orders: orders.length, pairs: orders.reduce((x, o) => x + pairsOf(o), 0), value: orders.reduce((x, o) => x + o.total, 0),
         confirmed: orders.filter(isConfirmed).length, cancelled, delivered, returned, inTransit,
         deliveryRate: finished ? Math.round((delivered / finished) * 1000) / 10 : null,
-        deliveredValue, codCollected, payout, paidParcels, pathaoFee,
+        deliveredValue, codCollected: Math.round(codCollected), returnCash: Math.round(returnCash), payout, paidParcels, pathaoFee,
+        unpaidParcels, unpaidCash: Math.round(unpaidCash),
       },
       account: acct,
       days: [...days.values()].sort((a, b) => b.day.localeCompare(a.day)),
