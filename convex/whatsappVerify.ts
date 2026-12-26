@@ -101,8 +101,9 @@ export const CANCEL_GRACE_MS = 24 * 3600 * 1000
 // ---------- what one customer message does ----------
 async function findOrder(ctx: any, ref: { no?: number; code?: string; ext?: string }): Promise<Doc<"orders"> | null> {
   if (ref.ext) {
-    const recent: Doc<"orders">[] = await ctx.db.query("orders").withIndex("by_created").order("desc").take(3000)
-    return recent.find((r) => !r.deletedAt && r.externalName === ref.ext) ?? null
+    // website order number: straight from its index (was: reading the newest 3,000 orders)
+    const rows: Doc<"orders">[] = await ctx.db.query("orders").withIndex("by_external_name", (q: any) => q.eq("externalName", ref.ext)).collect()
+    return rows.filter((r) => !r.deletedAt).sort((a, b) => b.createdAt - a.createdAt)[0] ?? null
   }
   const rows: Doc<"orders">[] = ref.code
     ? await ctx.db.query("orders").withIndex("by_invoice_code", (q: any) => q.eq("invoiceCode", ref.code)).collect()

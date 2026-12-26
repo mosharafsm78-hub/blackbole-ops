@@ -3,6 +3,7 @@ import { query } from "./_generated/server"
 import { mutation } from "./functions"
 import { currentStaff, requirePerm } from "./lib"
 import { normalizePhone } from "./rules"
+import { newestByCreated } from "./orderFind"
 
 export const list = query({
   args: { search: v.optional(v.string()), tag: v.optional(v.string()), limit: v.number() },
@@ -14,12 +15,12 @@ export const list = query({
     if (term) {
       const phone = normalizePhone(term)
       if (/^01\d{3,}/.test(phone)) {
-        rows = (await ctx.db.query("customers").withIndex("by_created").order("desc").take(5000)).filter((c) => c.phone.includes(phone))
+        rows = (await newestByCreated(ctx, "customers", 5000)).filter((c) => c.phone.includes(phone))
       } else {
         rows = await ctx.db.query("customers").withSearchIndex("search_name", (q) => q.search("name", term)).take(100)
       }
     } else {
-      rows = await ctx.db.query("customers").withIndex("by_created").order("desc").take(tag ? 5000 : limit + 1)
+      rows = await newestByCreated(ctx, "customers", tag ? 5000 : limit + 1)
     }
     if (tag) rows = rows.filter((c) => c.tag === tag)
     const counter = await ctx.db.query("counters").withIndex("by_name", (q) => q.eq("name", "customer")).unique()

@@ -23,7 +23,7 @@ export const ALL_TIME = 1e15
 // and widen only if they hold fewer rows than wanted. The rows returned are exactly the newest `n`, whatever window.
 const WINDOWS_DAYS = [3, 15, 60, 240]
 
-type ByCreatedTable = "orders" | "orderFind"
+type ByCreatedTable = "orders" | "orderFind" | "customers"
 export async function newestByCreated<T extends ByCreatedTable>(ctx: QCtx, table: T, n: number): Promise<Doc<T>[]> {
   const now = Date.now()
   for (const days of WINDOWS_DAYS) {
