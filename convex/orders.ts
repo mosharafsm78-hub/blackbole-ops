@@ -311,15 +311,29 @@ export const counts = query({
       for (const st of tab.statuses) out[`st:${st}`] = get(st) // sub-tabs (Payment Due / Collected, Pending Returned / Returned / Damaged)
     }
     out.all = all
-    // Exchange tab (any status): exchange orders still open + the last ones finished
-    const ex = (await ctx.db.query("orders").withIndex("by_exchange", (q) => q.eq("isExchange", true)).order("desc").take(1000)).filter((o) => !o.deletedAt)
-    out.exchange = ex.length
     // Delta Force tab (only when the mission is set up)
     const isDelta = await deltaTabFilter(ctx)
     if (isDelta) {
       out.delta = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", "approved")).take(3000)).filter(isDelta).length
       out.approved = Math.max(0, out.approved - out.delta) // they show under Delta Force, not under Approved
     }
+    // Exchange tab (any status) — also served by exchangeCounts; kept here until every open page uses that one
+    const ex = (await ctx.db.query("orders").withIndex("by_exchange", (q) => q.eq("isExchange", true)).order("desc").take(1000)).filter((o) => !o.deletedAt)
+    out.exchange = ex.length
+    for (const sub of EXCHANGE_SUBS) out[`ex:${sub.key}`] = ex.filter((o) => sub.statuses.includes(o.status as OrderStatus)).length
+    return out
+  },
+})
+
+/** Exchange tab (any status): exchange orders still open + the last ones finished, and its sub-tabs. */
+export const exchangeCounts = query({
+  args: {},
+  handler: async (ctx) => {
+    const s = await currentStaff(ctx)
+    if (!s) return null
+    const out: Record<string, number> = {}
+    const ex = (await ctx.db.query("orders").withIndex("by_exchange", (q) => q.eq("isExchange", true)).order("desc").take(1000)).filter((o) => !o.deletedAt)
+    out.exchange = ex.length
     for (const sub of EXCHANGE_SUBS) out[`ex:${sub.key}`] = ex.filter((o) => sub.statuses.includes(o.status as OrderStatus)).length
     return out
   },
@@ -508,14 +522,21 @@ export const sameNumberCount = query({
     const t = STATUS_TABS.find((x) => x.key === (tab === "delta" ? "approved" : tab))
     const statuses = (t ? t.statuses : OPEN) as OrderStatus[]
     if (!statuses.every((st) => OPEN.includes(st))) return null // only for open-order tabs
-    const map = await openOrdersByPhone(ctx)
+    // One read of the open orders (was two: once for the phone counts, again for the tab's own orders)
+    const open = new Map<string, Doc<"orders">[]>()
+    const map = new Map<string, number>()
+    for (const st of OPEN) {
+      const rows = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).collect()).filter((o) => !o.deletedAt)
+      open.set(st, rows)
+      for (const o of rows) map.set(o.phone, (map.get(o.phone) ?? 0) + 1)
+    }
     // Delta Force tab counts only its own orders; the Approved tab leaves them out (same as the lists)
     const isDelta = tab === "delta" || tab === "approved" ? await deltaTabFilter(ctx) : null
     const inTab = (o: Doc<"orders">) => !isDelta || (tab === "delta" ? isDelta(o) : !isDelta(o))
     let n = 0
     for (const st of statuses) {
-      for (const o of await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).collect()) {
-        if (!o.deletedAt && (map.get(o.phone) ?? 0) > 1 && inTab(o)) n++
+      for (const o of open.get(st) ?? []) {
+        if ((map.get(o.phone) ?? 0) > 1 && inTab(o)) n++
       }
     }
     return n
