@@ -15,11 +15,24 @@ export const ORDER_FIND_READY = "orderFind:ready:v1"
 export const ORDER_FIND_CHECK = "orderFind:lastCheck"
 export const FIND_WINDOW = 1500
 /**
- * Upper end for "every order, newest first" reads on a createdAt index. On the Ops server an index read with no range
- * at all takes ~0.5 s even for a handful of rows, while the same read with a range is instant. Every real time lies
- * between 0 and this (the year 33658), so `q.gte("createdAt", 0).lt("createdAt", ALL_TIME)` returns the same rows.
+ * Upper end for "every order, newest first" reads on a createdAt index (the year 33658: every real time is below it).
  */
 export const ALL_TIME = 1e15
+// On the Ops server a newest-first read on a createdAt index costs time by the size of its range, not by the rows
+// taken: the newest 26 orders over all time take ~0.6 s, over the last hour ~0.1 s. So read the last few days first
+// and widen only if they hold fewer rows than wanted. The rows returned are exactly the newest `n`, whatever window.
+const WINDOWS_DAYS = [3, 15, 60, 240]
+
+type ByCreatedTable = "orders" | "orderFind"
+export async function newestByCreated<T extends ByCreatedTable>(ctx: QCtx, table: T, n: number): Promise<Doc<T>[]> {
+  const now = Date.now()
+  for (const days of WINDOWS_DAYS) {
+    const from = now - days * 86400000
+    const rows = await (ctx.db.query(table) as any).withIndex("by_created", (q: any) => q.gte("createdAt", from).lt("createdAt", ALL_TIME)).order("desc").take(n)
+    if (rows.length >= n) return rows
+  }
+  return await (ctx.db.query(table) as any).withIndex("by_created", (q: any) => q.gte("createdAt", -ALL_TIME).lt("createdAt", ALL_TIME)).order("desc").take(n)
+}
 
 type MCtx = Pick<GenericMutationCtx<DataModel>, "db">
 type QCtx = Pick<GenericQueryCtx<DataModel>, "db">
@@ -89,7 +102,7 @@ export async function orderFindReady(ctx: QCtx): Promise<boolean> {
  * contains `low`, newest first — exactly what the old full-order scan returned.
  */
 export async function findInWindow(ctx: QCtx, low: string, max: number): Promise<Doc<"orders">[]> {
-  const window = await ctx.db.query("orderFind").withIndex("by_created", (q) => q.gte("createdAt", 0).lt("createdAt", ALL_TIME)).order("desc").take(FIND_WINDOW)
+  const window = await newestByCreated(ctx, "orderFind", FIND_WINDOW)
   const hits = window.filter((r) => !r.d && findMatches(r, low)).slice(0, max)
   const docs = await Promise.all(hits.map((h) => ctx.db.get(h.orderId)))
   return docs.filter((o): o is Doc<"orders"> => !!o)

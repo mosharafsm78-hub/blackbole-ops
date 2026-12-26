@@ -1,5 +1,5 @@
 import { variantLabel } from "./catalog"
-import { ALL_TIME, FIND_WINDOW, findInWindow, orderFindReady } from "./orderFind"
+import { ALL_TIME, FIND_WINDOW, findInWindow, newestByCreated, orderFindReady } from "./orderFind"
 import { v, ConvexError } from "convex/values"
 import { paginationOptsValidator } from "convex/server"
 import { internal } from "./_generated/api"
@@ -632,7 +632,7 @@ export const list = query({
     if (plain) {
       const take = limit + 25 + (deltaOut ? 3000 : 0) // a little extra to cover deleted orders (and Delta Force ones left out)
       if (tab) for (const st of tab.statuses) rows.push(...(await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).order("desc").take(take)))
-      else rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", 0).lt("createdAt", ALL_TIME)).order("desc").take(take)
+      else rows = await newestByCreated(ctx, "orders", take)
       rows = rows.filter((o) => !o.deletedAt && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
       return { rows: await dupesIfSmall(ctx, rows.slice(0, limit), limit), hasMore: rows.length > limit }
     }
@@ -648,7 +648,7 @@ export const list = query({
     } else if (tab) {
       for (const st of tab.statuses) rows.push(...(await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).order("desc").take(3000)))
     } else {
-      rows = await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", 0).lt("createdAt", ALL_TIME)).order("desc").take(3000)
+      rows = await newestByCreated(ctx, "orders", 3000)
     }
     const tagOf = f.customerTags?.length ? new Map((await ctx.db.query("customers").collect()).map((c) => [c._id as string, c.tag])) : undefined
     const openByPhone = f.flag === "duplicate" ? await openOrdersByPhone(ctx) : undefined
@@ -712,7 +712,7 @@ async function findOrders(ctx: QueryCtx, term: string) {
     // name contains / SKU equals / consignment contains, over the newest 1,500 orders: read from the tiny search rows
     // (convex/orderFind.ts) — same matches, ~0.2 s instead of ~2.5 s. Until they are filled, the old full read.
     if (await orderFindReady(ctx)) return await findInWindow(ctx, low, 100)
-    rows = (await ctx.db.query("orders").withIndex("by_created", (q) => q.gte("createdAt", 0).lt("createdAt", ALL_TIME)).order("desc").take(FIND_WINDOW)).filter(
+    rows = (await newestByCreated(ctx, "orders", FIND_WINDOW)).filter(
       (o) => o.customerName.toLowerCase().includes(low) || o.items.some((i) => i.sku.toLowerCase() === low) || (o.consignmentId ?? "").toLowerCase().includes(low),
     )
   }
