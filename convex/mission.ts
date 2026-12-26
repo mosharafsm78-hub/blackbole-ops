@@ -71,7 +71,8 @@ export async function readyPartner(ctx: QueryCtx, cfg: MissionCfg | null) {
 export async function missionMatch(ctx: QueryCtx, items: { variantId?: Id<"variants"> }[], at = Date.now()) {
   const cfg = await missionCfg(ctx)
   if (!cfg?.active || !cfg.productIds.length || at < dayStart(cfg.startDay)) return null
-  if (cfg.endDay && at >= dayStart(cfg.endDay) + 86400000) return null
+  // After the last counted day the mission's products still ship from the mission warehouse on its own Pathao
+  // account (the ads can run longer than the counting window); the page counts only the window.
   const ids = new Set(cfg.productIds)
   let any = false, all = items.length > 0
   for (const i of items) {
@@ -159,7 +160,7 @@ async function retag(ctx: MutationCtx, cfg: MissionCfg) {
   }
   // orders tagged outside the period (dates moved): cleared too
   for (const o of await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION)).collect()) {
-    if (o.createdAt < from || o.createdAt >= to) { await ctx.db.patch(o._id, { mission: undefined }); cleared++ }
+    if (o.createdAt < from) { await ctx.db.patch(o._id, { mission: undefined }); cleared++ }
   }
   return { tagged, cleared, checked: rows.length }
 }
@@ -456,8 +457,9 @@ export const overview = query({
     const now = Date.now()
     const today = bdDay(now)
     const from = dayStart(cfg.startDay)
+    const until = cfg.endDay ? dayStart(cfg.endDay) + 86400000 : Infinity
     const orders = (await ctx.db.query("orders").withIndex("by_mission", (q) => q.eq("mission", MISSION).gte("createdAt", from)).collect())
-      .filter((o) => !o.deletedAt)
+      .filter((o) => !o.deletedAt && o.createdAt < until)
 
     const days = new Map<string, DayRow>()
     const day = (d: string) => { let r = days.get(d); if (!r) { r = { day: d, orders: 0, pairs: 0, value: 0, confirmed: 0, cancelled: 0, waiting: 0, packed: 0, shipped: 0, delivered: 0, returned: 0 }; days.set(d, r) } return r }
