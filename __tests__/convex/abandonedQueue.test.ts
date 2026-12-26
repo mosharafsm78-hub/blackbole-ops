@@ -102,6 +102,19 @@ describe("abandoned queue — archiving a legacy record", () => {
     expect(await as.query(api.checkouts.list, { tab: "new" })).toHaveLength(1)
   })
 
+  it("a cart line without colour and size can't become an order until one is picked", async () => {
+    const { t, as } = await setup()
+    const made = await as.mutation(api.purchasing.createProductWithSizes, {
+      name: "Fly-Knit Mesh Sneaker - Olive", category: "Sneakers", price: 1580, purchasePrice: 450, weightKg: 0.5, attrLabel: "Size", variants: [{ title: "41", sku: "BB-SN-ZFKM-OLIVE-41" }],
+    })
+    const vid = made.variants[0].variantId
+    const id = await legacyCart(t, { items: [{ sku: "", name: "Something Unknown", qty: 1, price: 1580, discount: 0, weightKg: 0.5 }], subtotal: 1580, total: 1670 })
+    await expect(as.mutation(api.checkouts.convert, { id, customerName: "X", phone: "01712345678", address: "Y", deliveryFee: 90, status: "approved" })).rejects.toThrow(/colour and size/i)
+    const r = await as.mutation(api.checkouts.convert, { id, customerName: "X", phone: "01712345678", address: "Y", deliveryFee: 90, status: "approved", picks: [{ index: 0, variantId: vid }] })
+    const o = await t.run((ctx) => ctx.db.get(r.orderId))
+    expect(o!.items[0]).toMatchObject({ variantId: vid, sku: "BB-SN-ZFKM-OLIVE-41" })
+  })
+
   it("refuses to log a call or convert an archived cart", async () => {
     const { t, as } = await setup()
     const id = await legacyCart(t)

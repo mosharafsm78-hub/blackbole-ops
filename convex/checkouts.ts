@@ -567,6 +567,8 @@ export const convert = mutation({
   args: {
     id: v.id("checkouts"), customerName: v.string(), phone: v.string(), address: v.string(), deliveryFee: v.number(),
     status: v.union(v.literal("approved"), v.literal("pending")), note: v.optional(v.string()),
+    // colour + size picked in the dialog for cart lines that aren't matched to one of our sizes
+    picks: v.optional(v.array(v.object({ index: v.number(), variantId: v.id("variants") }))),
   },
   handler: async (ctx, a) => {
     const me = await requirePerm(ctx, "orders.create")
@@ -575,6 +577,18 @@ export const convert = mutation({
     if (c.isArchived) throw new ConvexError("This cart is archived — restore it first")
     if (c.orderId) throw new ConvexError("This cart already has an order")
     if (!c.items.length) throw new ConvexError("This cart has no products — make the order from “New order” instead")
+    const items = (await linkItems(ctx, c.items)).items
+    for (const pk of a.picks ?? []) {
+      const it = items[pk.index]
+      const vr = it ? await ctx.db.get(pk.variantId) : null
+      if (!it || !vr) continue
+      const p = await ctx.db.get(vr.productId)
+      items[pk.index] = { ...it, variantId: vr._id, sku: vr.sku, name: p?.name ?? it.name, attrs: variantLabel(vr), weightKg: vr.weightKg, imageUrl: variantPhoto(vr, p) ?? it.imageUrl }
+    }
+    // Every line needs its colour and size before the order is made (Emon, 27 Dec): an unmatched line moves no stock
+    // and can send the order to the wrong warehouse (won-back Fly-Knit orders landed in Chattogram this way).
+    const missing = items.filter((i) => !i.variantId).map((i) => i.name.split(" · ")[0])
+    if (missing.length) throw new ConvexError(`Pick the colour and size for ${missing.join(", ")} first`)
     const res = await insertOrder(ctx, {
       source: "Website",
       externalId: `checkout:${c.checkoutId}`,
@@ -585,7 +599,7 @@ export const convert = mutation({
       address: a.address.trim() || c.address,
       cityName: c.cityName,
       deliveryType: "regular",
-      items: (await linkItems(ctx, c.items)).items,
+      items,
       discount: c.discount,
       deliveryFee: a.deliveryFee,
       status: a.status,

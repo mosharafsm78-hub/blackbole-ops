@@ -1,4 +1,5 @@
 {
   "buildCommand": "node scripts/setup-convex-env.mjs && cd forwarder && npm install --no-audit --no-fund && npx convex deploy && cd .. && npm run build",
-  "installCommand": "npm install"
+  "installCommand": "npm install",
+  "ignoreCommand": "[ \"$VERCEL_GIT_COMMIT_REF\" != \"main\" ]"
 }

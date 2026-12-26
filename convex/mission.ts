@@ -581,6 +581,22 @@ export const overview = query({
         else if (!o.consignmentId && o.locationId !== cfg.locationId) offAccount.push({ id: o._id, invoice: label, why: "set to ship from another warehouse" })
       }
     }
+    // open orders with a mission product line that has no colour/size picked (e.g. a won-back cart): not on the
+    // mission yet, so they'd ship from the wrong warehouse
+    const baseNames: string[] = []
+    for (const pid of cfg.productIds) {
+      const pr = await ctx.db.get(pid as Id<"products">)
+      if (pr) baseNames.push(pr.name.replace(/^BlackBole\s+/i, "").replace(/\s+-\s+[^-]+$/, "").toLowerCase())
+    }
+    if (cfg.partnerId && baseNames.length) {
+      for (const st of ["pending", "on_hold", "approved", "processing"] as const) {
+        for (const o of await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st).gte("createdAt", from)).collect()) {
+          if (o.deletedAt || o.mission === MISSION || o.isExchange) continue
+          const loose = o.items.some((i) => !i.variantId && baseNames.some((b) => i.name.toLowerCase().includes(b)))
+          if (loose) offAccount.push({ id: o._id, invoice: o.invoiceCode ?? `BB-${o.invoiceNo}`, why: "colour and size not picked, so it isn't on Delta Force yet" })
+        }
+      }
+    }
     const t = days.get(today) ?? day(today)
 
     // stock of the mission's products at the mission warehouse

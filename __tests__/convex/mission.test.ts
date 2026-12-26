@@ -302,6 +302,20 @@ describe("Operation Delta Force", () => {
     expect((await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!.mission).toBe("delta")
   })
 
+  it("an edit that leaves only mission products moves the order to the mission warehouse", async () => {
+    const { t, as, ctg, dhaka, knitVar, loaferVar, knitProduct } = await setup()
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: today() })
+    const a = await order(as, ctg, [{ variantId: loaferVar, qty: 1 }], "01711000401")
+    let o = (await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!
+    expect(o.locationId).toBe(ctg)
+    await as.mutation(api.orders.update, {
+      id: o._id, customerName: o.customerName, phone: o.phone, address: o.address, locationId: ctg, deliveryType: "regular", source: o.source,
+      items: [{ variantId: knitVar, qty: 1, price: 1580, discount: 0 }], keepUnmatched: [], discount: 0, deliveryFee: 90,
+    } as any)
+    o = (await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!
+    expect(o).toMatchObject({ locationId: dhaka, mission: "delta" })
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     expect(((await as.query(api.orders.counts, {})) as any).delta).toBeUndefined()

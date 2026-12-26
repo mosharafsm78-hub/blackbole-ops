@@ -436,6 +436,9 @@ function OrderDialog({ c, onClose }: { c: Row; onClose: () => void }) {
   const [status, setStatus] = useState<"approved" | "pending">("approved")
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
+  const [picks, setPicks] = useState<Record<number, Id<"variants">>>({})
+  const unmatched = c.items.map((i, k) => (!i.variantId ? k : -1)).filter((k) => k >= 0)
+  const allPicked = unmatched.every((k) => !!picks[k])
   const itemsTotal = c.items.reduce((s, i) => s + i.price * i.qty - i.discount, 0) - c.discount
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -444,7 +447,10 @@ function OrderDialog({ c, onClose }: { c: Row; onClose: () => void }) {
         <div className="space-y-3">
           <div className="rounded-lg border bg-muted/40 p-3 text-sm">
             {c.items.map((i, k) => <div key={k} className={cn(!i.variantId && "text-tone-red")}>{i.qty} × {i.name}{i.attrs ? ` · ${i.attrs}` : ""} — {taka(i.price * i.qty - i.discount)}</div>)}
-            {c.items.some((i) => !i.variantId) && <div className="mt-1 text-xs text-tone-red">Red items are not matched to our products (stock won't move). Fix the SKU on the order after.</div>}
+            {unmatched.length > 0 && <div className="mt-1 text-xs text-tone-red">Pick the colour and size for each red item before making the order.</div>}
+            {unmatched.map((k) => (
+              <SizePick key={k} name={c.items[k].name.split(" · ")[0]} value={picks[k]} onPick={(id) => setPicks((x) => ({ ...x, [k]: id }))} />
+            ))}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5"><Label>Name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
@@ -465,10 +471,10 @@ function OrderDialog({ c, onClose }: { c: Row; onClose: () => void }) {
           <div className="text-right text-sm">Total to collect: <b>{taka(itemsTotal + fee)}</b></div>
         </div>
         <DialogFooter>
-          <Button disabled={busy} onClick={async () => {
+          <Button disabled={busy || !allPicked} onClick={async () => {
             setBusy(true)
             try {
-              const r = await convert({ id: c._id as Id<"checkouts">, customerName: name, phone, address, deliveryFee: fee, status, note })
+              const r = await convert({ id: c._id as Id<"checkouts">, customerName: name, phone, address, deliveryFee: fee, status, note, picks: unmatched.map((k) => ({ index: k, variantId: picks[k] })) })
               toast.success(`Order BB-${r.invoiceNo} created`)
               onClose()
               navigate({ to: "/order", search: { id: r.orderId } })
@@ -477,6 +483,20 @@ function OrderDialog({ c, onClose }: { c: Row; onClose: () => void }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** Colour + size for a cart line that isn't matched to one of our sizes: the sizes of the product it names. */
+function SizePick({ name, value, onPick }: { name: string; value?: Id<"variants">; onPick: (id: Id<"variants">) => void }) {
+  const found = useQuery(api.catalog.searchVariants, { q: name.replace(/^BlackBole\s+/i, "") })
+  return (
+    <div className="mt-2 flex items-center gap-2 text-xs">
+      <span className="min-w-0 flex-1 truncate">{name}</span>
+      <select className="h-8 rounded-md border bg-background px-2 text-sm" value={value ?? ""} onChange={(e) => e.target.value && onPick(e.target.value as Id<"variants">)}>
+        <option value="">{found === undefined ? "Loading…" : found.length ? "Pick colour and size" : "No match, search in New order"}</option>
+        {(found ?? []).map((r) => <option key={r._id} value={r._id}>{r.productName.replace(/^BlackBole\s+/i, "")} · {r.title} ({r.available} in stock)</option>)}
+      </select>
+    </div>
   )
 }
 

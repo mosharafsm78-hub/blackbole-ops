@@ -1127,6 +1127,17 @@ export const update = mutation({
     const items = [...order.items.filter((i) => !i.variantId && a.keepUnmatched.includes(i.sku)), ...(await buildItems(ctx, a.items))]
     if (items.length === 0) throw new ConvexError("An order needs at least one product")
     const reserved = STATUS_BUCKET[order.status as OrderStatus] !== "available"
+    // Operation Delta Force: an edit that leaves only mission products (e.g. a won-back cart once its colour and size
+    // are picked) ships from the mission warehouse, whatever warehouse the form still shows (Emon, 27 Dec)
+    let missionMoved: string | null = null
+    if (!order.isExchange && !order.exchangeOfId && a.deliveryType !== "pickup") {
+      const m = await missionMatch(ctx, items, order.createdAt)
+      const formLoc = await ctx.db.get(a.locationId)
+      if (m?.route && m.cfg.locationId && a.locationId !== m.cfg.locationId && !formLoc?.noCourier) {
+        a = { ...a, locationId: m.cfg.locationId as Id<"locations">, deliveryPartnerId: undefined }
+        missionMoved = m.cfg.name
+      }
+    }
     const locationChanged = a.locationId !== order.locationId
     if (reserved) await moveOrderStock(ctx, order, order.status as OrderStatus, "pending", me.staff.name)
 
@@ -1160,6 +1171,7 @@ export const update = mutation({
       await moveOrderStock(ctx, fresh, "pending", order.status as OrderStatus, me.staff.name)
     }
     await logOrder(ctx, order._id, `Order edited${locationChanged ? " (warehouse changed)" : ""}. Total now ৳${t.total}`, me.staff.name)
+    if (missionMoved) await logOrder(ctx, order._id, `${missionMoved}: only mission products now, so it ships from the mission warehouse`, "System")
   },
 })
 
