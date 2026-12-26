@@ -61,6 +61,8 @@ describe("order search helper", () => {
     await t.run(async (ctx) => {
       await ctx.db.patch(ids[0], { consignmentId: "DL261226AB12", externalName: "#31197" })
       await ctx.db.patch(ids[3], { externalName: "31198" })
+      // distinct times, so the order of results never depends on how equal times are broken
+      for (let i = 0; i < ids.length; i++) await ctx.db.patch(ids[i], { createdAt: 1_798_000_000_000 + i * 60_000 })
       for (const r of await ctx.db.query("orderFind").collect()) await ctx.db.delete(r._id)
     })
     const before: Record<string, string[]> = {}
