@@ -78,7 +78,12 @@ describe("order search helper", () => {
     const ready = await t.run((ctx) => ctx.db.query("cache").withIndex("by_key", (q) => q.eq("key", ORDER_FIND_READY)).unique())
     expect(ready).not.toBeNull()
     for (const term of TERMS) {
-      expect((await as.query(api.orders.search, { term })).map((r: any) => r._id)).toEqual(before[term])
+      const got = (await as.query(api.orders.search, { term })).map((r: any) => r._id)
+      if (JSON.stringify(got) !== JSON.stringify(before[term])) {
+        const info = await t.run(async (ctx) => Promise.all([...got].map(async (id: any) => { const o: any = await ctx.db.get(id); return [id, o.createdAt, o._creationTime, o.customerName] })))
+        console.log("DEBUG", term, JSON.stringify(before[term]), JSON.stringify(info))
+      }
+      expect(got).toEqual(before[term])
       expect((await as.query(api.orders.list, { tab: "all", search: term, limit: 100 }))!.rows.map((r: any) => r._id)).toEqual(before[term])
     }
 
