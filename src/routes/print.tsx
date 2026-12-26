@@ -33,8 +33,11 @@ const LAYOUTS: { k: Layout; label: string }[] = [
   { k: "full", label: "1 per page" },
   { k: "tape", label: "Tape strip (6 per page)" },
 ]
+// Tape strip is the default (Dec 26, Emon's ask). A new storage key so every computer starts on Tape strip once;
+// the team can still pick any other layout and that choice is remembered per browser.
+const LAYOUT_KEY = "invoiceLayoutV2"
 function readLayout(): Layout {
-  try { const v = localStorage.getItem("invoiceLayout"); return v === "half" || v === "full" || v === "tape" ? v : "smart" } catch { return "smart" }
+  try { const v = localStorage.getItem(LAYOUT_KEY); return v === "smart" || v === "half" || v === "full" ? v : "tape" } catch { return "tape" }
 }
 
 function Invoices() {
@@ -54,7 +57,7 @@ function Invoices() {
   }, [orders, mark, preview])
 
   if (!orders) return <p className="p-8 text-sm">Loading…</p>
-  const choose = (l: Layout) => { setLayout(l); try { localStorage.setItem("invoiceLayout", l) } catch { /* optional */ } }
+  const choose = (l: Layout) => { setLayout(l); try { localStorage.setItem(LAYOUT_KEY, l) } catch { /* optional */ } }
 
   return (
     <div className="min-h-screen bg-neutral-200 text-black print:bg-white">
