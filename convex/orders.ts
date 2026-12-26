@@ -317,10 +317,8 @@ export const counts = query({
       out.delta = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", "approved")).take(3000)).filter(isDelta).length
       out.approved = Math.max(0, out.approved - out.delta) // they show under Delta Force, not under Approved
     }
-    // Exchange tab (any status) — also served by exchangeCounts; kept here until every open page uses that one
-    const ex = (await ctx.db.query("orders").withIndex("by_exchange", (q) => q.eq("isExchange", true)).order("desc").take(1000)).filter((o) => !o.deletedAt)
-    out.exchange = ex.length
-    for (const sub of EXCHANGE_SUBS) out[`ex:${sub.key}`] = ex.filter((o) => sub.statuses.includes(o.status as OrderStatus)).length
+    // Exchange tab counts are their own query (exchangeCounts): reading ~500 exchange orders here re-ran on every
+    // status change anywhere (the counters change), for every person with Orders open.
     return out
   },
 })
