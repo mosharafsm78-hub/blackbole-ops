@@ -1,5 +1,5 @@
 import { variantLabel } from "./catalog"
-import { ALL_TIME, FIND_WINDOW, findInWindow, newestByCreated, orderFindReady } from "./orderFind"
+import { ALL_TIME, FIND_WINDOW, findInWindow, newestByCreated, newestByStatus, orderFindReady } from "./orderFind"
 import { v, ConvexError } from "convex/values"
 import { paginationOptsValidator } from "convex/server"
 import { internal } from "./_generated/api"
@@ -624,12 +624,12 @@ export const list = query({
     // Sub-tab (e.g. Delivered → Payment Due) with no other filters: newest orders of that one status from the index
     const oneStatus = f.statuses?.length === 1 && Object.entries(extra).every(([k, x]) => k === "statuses" || x === undefined || (Array.isArray(x) && x.length === 0))
     if (oneStatus) {
-      rows = (await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", f.statuses![0] as OrderStatus)).order("desc").take(limit + 25)).filter((o) => !o.deletedAt && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
+      rows = (await newestByStatus(ctx, f.statuses![0] as OrderStatus, limit + 25)).filter((o) => !o.deletedAt && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
       return { rows: await dupesIfSmall(ctx, rows.slice(0, limit), limit), hasMore: rows.length > limit }
     }
     if (plain) {
       const take = limit + 25 + (deltaOut ? 3000 : 0) // a little extra to cover deleted orders (and Delta Force ones left out)
-      if (tab) for (const st of tab.statuses) rows.push(...(await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st)).order("desc").take(take)))
+      if (tab) for (const st of tab.statuses) rows.push(...(await newestByStatus(ctx, st, take)))
       else rows = await newestByCreated(ctx, "orders", take)
       rows = rows.filter((o) => !o.deletedAt && notDelta(o)).sort((x, y) => y.createdAt - x.createdAt)
       return { rows: await dupesIfSmall(ctx, rows.slice(0, limit), limit), hasMore: rows.length > limit }

@@ -18,20 +18,34 @@ export const FIND_WINDOW = 1500
  * Upper end for "every order, newest first" reads on a createdAt index (the year 33658: every real time is below it).
  */
 export const ALL_TIME = 1e15
-// On the Ops server a newest-first read on a createdAt index costs time by the size of its range, not by the rows
-// taken: the newest 26 orders over all time take ~0.6 s, over the last hour ~0.1 s. So read the last few days first
-// and widen only if they hold fewer rows than wanted. The rows returned are exactly the newest `n`, whatever window.
+// On the Ops server a newest-first read on an index costs time by the size of its range, not by the rows taken:
+// the newest 26 orders over all time take ~0.6 s, over the last hour ~0.1 s. So for small reads, look at the last
+// few days first and widen only if they hold fewer rows than wanted. The rows returned are exactly the newest `n`,
+// whatever window answers. Big reads (over WINDOW_MAX rows) go straight to the full range, since failed windows
+// would cost more than they save.
 const WINDOWS_DAYS = [3, 15, 60, 240]
+const WINDOW_MAX = 1500
+
+async function newestWindowed<D>(n: number, read: (from: number) => Promise<D[]>): Promise<D[]> {
+  if (n <= WINDOW_MAX) {
+    const now = Date.now()
+    for (const days of WINDOWS_DAYS) {
+      const rows = await read(now - days * 86400000)
+      if (rows.length >= n) return rows
+    }
+  }
+  return await read(-ALL_TIME)
+}
 
 type ByCreatedTable = "orders" | "orderFind" | "customers"
+/** The newest `n` rows of a table with a by_created index on createdAt, newest first. */
 export async function newestByCreated<T extends ByCreatedTable>(ctx: QCtx, table: T, n: number): Promise<Doc<T>[]> {
-  const now = Date.now()
-  for (const days of WINDOWS_DAYS) {
-    const from = now - days * 86400000
-    const rows = await (ctx.db.query(table) as any).withIndex("by_created", (q: any) => q.gte("createdAt", from).lt("createdAt", ALL_TIME)).order("desc").take(n)
-    if (rows.length >= n) return rows
-  }
-  return await (ctx.db.query(table) as any).withIndex("by_created", (q: any) => q.gte("createdAt", -ALL_TIME).lt("createdAt", ALL_TIME)).order("desc").take(n)
+  return await newestWindowed(n, (from) => (ctx.db.query(table) as any).withIndex("by_created", (q: any) => q.gte("createdAt", from).lt("createdAt", ALL_TIME)).order("desc").take(n))
+}
+
+/** The newest `n` orders with one status (by_status index: status, createdAt), newest first. */
+export async function newestByStatus(ctx: QCtx, status: Doc<"orders">["status"], n: number): Promise<Doc<"orders">[]> {
+  return await newestWindowed(n, (from) => ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", status).gte("createdAt", from).lt("createdAt", ALL_TIME)).order("desc").take(n))
 }
 
 type MCtx = Pick<GenericMutationCtx<DataModel>, "db">
