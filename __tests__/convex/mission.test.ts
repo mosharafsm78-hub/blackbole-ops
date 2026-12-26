@@ -288,6 +288,20 @@ describe("Operation Delta Force", () => {
     expect(await stockAt(dhaka)).toBe(before + 2)
   })
 
+  it("after the last counted day, mission products still ship from Dhaka on the mission account, but the page doesn't count them", async () => {
+    const { t, as, ctg, dhaka, knitVar, knitProduct } = await setup()
+    const day = (n: number) => new Date(Date.now() + 6 * 3600000 + n * 86400000).toISOString().slice(0, 10)
+    await as.mutation(api.mission.saveConfig, { active: true, productIds: [knitProduct], locationId: dhaka, startDay: day(-3), endDay: day(-1) })
+    const a = await order(as, ctg, [{ variantId: knitVar, qty: 1 }], "01711000301")
+    const o = (await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!
+    expect(o).toMatchObject({ locationId: dhaka, mission: "delta" })
+    const ov: any = await as.query(api.mission.overview, {})
+    expect(ov.totals.orders).toBe(0)
+    // re-checking the window keeps it tagged (so it still books on the mission account)
+    await as.mutation(api.mission.recheck, {})
+    expect((await t.run((ctx) => ctx.db.get(a.orderId as Id<"orders">)))!.mission).toBe("delta")
+  })
+
   it("no mission set up: orders are made exactly as before", async () => {
     const { t, as, ctg, ctgPartner, knitVar } = await setup()
     expect(((await as.query(api.orders.counts, {})) as any).delta).toBeUndefined()
