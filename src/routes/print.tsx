@@ -6,6 +6,7 @@ import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button } from "@/components/ui/button"
 import { invoice } from "@/lib/format"
+import { TapeStrip, TAPE_STRIP } from "@/components/invoice-tape-strip"
 
 export const Route = createFileRoute("/print")({
   validateSearch: (s: Record<string, unknown>) => ({ ids: String(s.ids ?? ""), preview: s.preview ? 1 : undefined }),
@@ -25,14 +26,15 @@ function PrintRoute() {
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const longDate = (t: number) => new Date(t).toLocaleDateString("en-US", { timeZone: "Asia/Dhaka", month: "long", day: "numeric", year: "numeric" })
 
-type Layout = "smart" | "half" | "full"
+type Layout = "smart" | "half" | "full" | "tape"
 const LAYOUTS: { k: Layout; label: string }[] = [
   { k: "smart", label: "Smart (as many as fit)" },
   { k: "half", label: "2 per page" },
   { k: "full", label: "1 per page" },
+  { k: "tape", label: "Tape strip (6 per page)" },
 ]
 function readLayout(): Layout {
-  try { const v = localStorage.getItem("invoiceLayout"); return v === "half" || v === "full" ? v : "smart" } catch { return "smart" }
+  try { const v = localStorage.getItem("invoiceLayout"); return v === "half" || v === "full" || v === "tape" ? v : "smart" } catch { return "smart" }
 }
 
 function Invoices() {
@@ -71,9 +73,19 @@ function Invoices() {
         </div>
         <Button size="sm" onClick={() => window.print()}>Print</Button>
         <Button size="sm" variant="outline" onClick={() => (window.opener || history.length <= 1 ? window.close() : history.back())}>Back to Ops</Button>
-        <span className="text-xs text-muted-foreground">Cut along the dashed lines.</span>
+        <span className="text-xs text-muted-foreground">Cut along the dashed lines.{layout === "tape" ? " Each strip is 19.4 × 4.7 cm: one strip of packing tape covers it. Print at 100% / Actual size." : ""}</span>
       </div>
-      {layout === "smart" ? (
+      {layout === "tape" ? (
+        chunk<PrintOrder>(orders as PrintOrder[], TAPE_STRIP.perPage).map((sheet, si) => (
+          <div key={si} className="sheet mx-auto my-4 bg-white shadow" style={{ width: "210mm", height: "297mm", paddingTop: `${TAPE_STRIP.pageTopMm}mm`, breakAfter: "page", overflow: "hidden" }} data-testid="invoice-sheet">
+            {sheet.map((o, k) => (
+              <div key={o._id} className="inv mx-auto overflow-hidden" style={{ boxSizing: "border-box", width: `${TAPE_STRIP.widthMm}mm`, height: `${TAPE_STRIP.heightMm}mm`, borderTop: "1px dashed #888", borderBottom: k === sheet.length - 1 ? "1px dashed #888" : undefined, borderLeft: "1px dashed #888", borderRight: "1px dashed #888" }} data-testid="invoice-strip">
+                <TapeStrip o={o} />
+              </div>
+            ))}
+          </div>
+        ))
+      ) : layout === "smart" ? (
         // each invoice only as tall as it needs; they flow down the A4 sheet and never split across pages
         <div className="sheet mx-auto my-4 w-[210mm] bg-white px-[8mm] py-[6mm] shadow" data-testid="invoice-sheet">
           {orders.map((o, k) => (
