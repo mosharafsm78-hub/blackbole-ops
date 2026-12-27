@@ -156,6 +156,8 @@ function FragmentRows({ children }: { children: React.ReactNode }) {
 
 function ProductDialog({ initial, onClose }: { initial: ProductForm; onClose: () => void }) {
   const save = useMutation(api.catalog.saveProduct)
+  const split = useMutation(api.catalog.splitColours)
+  const [splitArmed, setSplitArmed] = useState(false)
   const [f, setF] = useState<ProductForm>(initial)
   const photo = useUploadFiles({ product: true })
   const video = useUploadFiles({ product: true })
@@ -283,6 +285,21 @@ function ProductDialog({ initial, onClose }: { initial: ProductForm; onClose: ()
             </div>
           ))}
           {f.variants.some((v) => v.id) && <p className="text-xs text-muted-foreground">Saved variants can't be deleted (orders use them) — switch them off instead.</p>}
+          {f.id && new Set(initial.variants.map((x) => x.title.split(" / ")).filter((p) => p.length >= 2).map((p) => p[0].trim())).size >= 2 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2 text-xs" data-testid="split-colours">
+              <span className="flex-1 text-muted-foreground">Make one product per colour. Same SKUs, stock and Shopify link — the sizes just move.</span>
+              <Button size="xs" variant={splitArmed ? "destructive" : "outline"} disabled={busy}
+                onClick={async () => {
+                  if (!splitArmed) { setSplitArmed(true); return }
+                  setBusy(true)
+                  try {
+                    const r = await split({ productId: f.id! })
+                    toast.success(`Split: ${[r.kept, ...r.made.map((m) => m.name)].join(" · ")}`)
+                    onClose()
+                  } catch (e) { toast.error(errMsg(e)); setBusy(false); setSplitArmed(false) }
+                }}>{splitArmed ? "Click again to split" : "Split colours into products"}</Button>
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

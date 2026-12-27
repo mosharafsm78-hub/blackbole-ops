@@ -1070,3 +1070,49 @@ export const repairOrderBuckets = internalMutation({
     return { changed: changes.length, negativeBefore: changes.filter((c) => c.from < 0).length, sample: changes.slice(0, 40) }
   },
 })
+
+/** Split a product that holds several colours ("Black / 42", "Chocolate Brown / 42") into one Ops product per colour.
+ *  The first colour stays on this product; every other colour moves to a new product with the same details.
+ *  Sizes are MOVED, not copied: same variant rows, so SKUs, prices, cost, weight, stock, fake pairs, order history
+ *  and the Shopify link (matched by SKU) all stay exactly as they are. Nothing is sent to Shopify. On the website the
+ *  moved sizes keep showing on the original product page (variants.web.parent). */
+export const splitColours = mutation({
+  args: { productId: v.id("products") },
+  handler: async (ctx, { productId }) => {
+    await requirePerm(ctx, "products.manage")
+    const p = await ctx.db.get(productId)
+    if (!p || p.deletedAt) throw new ConvexError("Product not found")
+    const vs = (await ctx.db.query("variants").withIndex("by_product", (q) => q.eq("productId", productId)).collect())
+      .filter((x) => !(x as any).deletedAt)
+    const colourOf = (t: string) => { const parts = t.split(" / "); return parts.length >= 2 ? parts[0].trim() : "" }
+    const order: string[] = []
+    for (const x of [...vs].sort((a, b) => (a.createdAt ?? a._creationTime) - (b.createdAt ?? b._creationTime))) {
+      const c = colourOf(x.title)
+      if (!c) throw new ConvexError(`Size "${x.title}" (${x.sku}) has no colour, so the product can't be split by colour`)
+      if (!order.includes(c)) order.push(c)
+    }
+    if (order.length < 2) throw new ConvexError("This product has only one colour")
+    const base = order.reduce((n, c) => n.replace(new RegExp(`\\s*[-–]\\s*${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i"), ""), p.name.trim())
+    const videoFor = (c: string) => p.waVideos?.[c] ?? p.waVideoUrl
+    const [keep, ...move] = order
+    await ctx.db.patch(productId, { name: `${base} - ${keep}`, ...(p.waVideos ? { waVideoUrl: videoFor(keep), waVideos: undefined } : {}) })
+    const made: { id: Id<"products">; name: string; sizes: number }[] = []
+    for (const c of move) {
+      const name = `${base} - ${c}`
+      const id = await ctx.db.insert("products", {
+        name, category: p.category, description: p.description, features: p.features, imageUrl: p.imageUrl, active: p.active,
+        preOrder: p.preOrder, preOrderFrom: p.preOrderFrom, waVideoUrl: videoFor(c), stockCheckSkip: p.stockCheckSkip, createdAt: Date.now(),
+      })
+      let n = 0
+      for (const x of vs) {
+        if (colourOf(x.title) !== c) continue
+        await ctx.db.patch(x._id, { productId: id, ...(x.web ? { web: { ...x.web, parent: x.web.parent ?? productId } } : {}) })
+        n++
+      }
+      made.push({ id, name, sizes: n })
+      await marketingChanged(ctx, { productId: id })
+    }
+    await marketingChanged(ctx, { productId })
+    return { kept: `${base} - ${keep}`, made }
+  },
+})
