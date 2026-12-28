@@ -49,7 +49,7 @@ describe("exchange parcels use the main warehouse's shelf", () => {
     await walk(as, orig.orderId, ["approved", "processing", "in_transit", "delivered_due"])
     expect((await stock(t, v37, ctg)).available).toBe(4)
     const exo = await as.mutation(api.orders.createExchange, { id: orig.orderId, items: [{ variantId: v37, qty: 1, price: 1980, discount: 0 }], deliveryFee: 0 })
-    expect((await t.run((ctx) => ctx.db.get(exo.orderId)))!.locationId).toBe(ex)
+    expect((await t.run((ctx) => ctx.db.get(exo.orderId as Id<"orders">)))!.locationId).toBe(ex)
     await walk(as, exo.orderId, ["approved"])
     expect(await stock(t, v37, ctg)).toMatchObject({ available: 3 })
     expect(await stock(t, v37, ex)).toMatchObject({ available: 0, processing: 1 })
@@ -138,7 +138,7 @@ describe("Pathao partial delivery", () => {
     // the warehouse scans the parcel's Pathao ID: the return order is marked, not the delivered one
     const scan = await as.mutation(api.orders.fastAction, { codes: ["DB141226WFTYBR"], to: "returned" })
     expect(scan.errors).toEqual([])
-    expect((await t.run((ctx) => ctx.db.get(res.orderId)))!.status).toBe("returned")
+    expect((await t.run((ctx) => ctx.db.get(res.orderId as Id<"orders">)))!.status).toBe("returned")
     expect((await t.run((ctx) => ctx.db.get(id)))!.status).toBe("delivered_due")
     expect(await stock(t, v37, ctg)).toMatchObject({ available: 5, returning: 0 })
     expect((await stock(t, ttn, ctg)).available).toBe(4)

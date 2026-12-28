@@ -78,9 +78,35 @@ export const stockRows = internalQuery({
   },
 })
 
+// A Convex document holds at most 1 MiB. "By Product Stock Summary" over every size was ~2.6 MiB, so saving it failed
+// ("Value is too large", reports #18 and #19, 28 Dec). Rows over CHUNK_BYTES of JSON go into reportChunks, in order;
+// get puts them back together, so every row and number is exactly as built.
+const CHUNK_BYTES = 600_000
+
+export function splitRows(rows: unknown[], max = CHUNK_BYTES): unknown[][] {
+  const parts: unknown[][] = []
+  let cur: unknown[] = []
+  let size = 0
+  const enc = new TextEncoder()
+  for (const r of rows) {
+    const n = enc.encode(JSON.stringify(r)).length + 1 // bytes, so Bangla text counts in full
+    if (cur.length && size + n > max) { parts.push(cur); cur = []; size = 0 }
+    cur.push(r); size += n
+  }
+  if (cur.length) parts.push(cur)
+  return parts
+}
+
 export const saveResult = internalMutation({
   args: { id: v.id("reports"), status: v.string(), columns: v.optional(v.array(v.string())), rows: v.optional(v.any()), error: v.optional(v.string()) },
-  handler: async (ctx, { id, ...rest }) => ctx.db.patch(id, rest),
+  handler: async (ctx, { id, rows, ...rest }) => {
+    for (const c of await ctx.db.query("reportChunks").withIndex("by_report", (q) => q.eq("reportId", id)).collect()) await ctx.db.delete(c._id)
+    if (!Array.isArray(rows)) return ctx.db.patch(id, { ...rest, rows, chunks: undefined, rowCount: undefined })
+    const parts = splitRows(rows)
+    if (parts.length <= 1) return ctx.db.patch(id, { ...rest, rows, chunks: undefined, rowCount: rows.length })
+    for (const [n, part] of parts.entries()) await ctx.db.insert("reportChunks", { reportId: id, n, rows: part })
+    return ctx.db.patch(id, { ...rest, rows: undefined, chunks: parts.length, rowCount: rows.length })
+  },
 })
 
 export function build(type: string, orders: Doc<"orders">[], _from: number, _to: number, source?: string) {
@@ -301,7 +327,7 @@ export const list = query({
     const s = await currentStaff(ctx)
     if (!s) return null
     const rows = await ctx.db.query("reports").withIndex("by_created").order("desc").take(100)
-    return rows.map(({ rows: _r, ...rest }) => ({ ...rest, label: REPORT_TYPES.find((t) => t.key === rest.type)?.label ?? rest.type, rowCount: Array.isArray(_r) ? _r.length : 0 }))
+    return rows.map(({ rows: _r, ...rest }) => ({ ...rest, label: REPORT_TYPES.find((t) => t.key === rest.type)?.label ?? rest.type, rowCount: Array.isArray(_r) ? _r.length : rest.rowCount ?? 0 }))
   },
 })
 
@@ -311,7 +337,13 @@ export const get = query({
     const s = await currentStaff(ctx)
     if (!s) return null
     const r = await ctx.db.get(id)
-    return r ? { ...r, label: REPORT_TYPES.find((t) => t.key === r.type)?.label ?? r.type } : null
+    if (!r) return null
+    let rows = r.rows
+    if (r.chunks) {
+      rows = []
+      for (const c of await ctx.db.query("reportChunks").withIndex("by_report", (q) => q.eq("reportId", id)).collect()) rows.push(...(c.rows as unknown[]))
+    }
+    return { ...r, rows, label: REPORT_TYPES.find((t) => t.key === r.type)?.label ?? r.type }
   },
 })
 

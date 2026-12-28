@@ -553,12 +553,16 @@ export default defineSchema({
     type: v.string(),
     params: v.any(),
     status: v.string(), // running | ready | failed
-    rows: v.optional(v.any()),
+    rows: v.optional(v.any()), // small results inline; big ones in reportChunks (a document can't pass 1 MiB)
+    rowCount: v.optional(v.number()),
+    chunks: v.optional(v.number()), // how many reportChunks hold the rows
     columns: v.optional(v.array(v.string())),
     error: v.optional(v.string()),
     createdBy: v.string(),
     createdAt: v.number(),
   }).index("by_created", ["createdAt"]),
+  // A big report's rows, in order, split so each part stays well under Convex's 1 MiB per document (convex/reports.ts).
+  reportChunks: defineTable({ reportId: v.id("reports"), n: v.number(), rows: v.any() }).index("by_report", ["reportId", "n"]),
 
   blocks: defineTable({
     kind: v.string(), // phone | ip
