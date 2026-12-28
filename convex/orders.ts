@@ -747,7 +747,11 @@ export const get = query({
     const recoveredOrder = order.recoveredOrderId ? await ctx.db.get(order.recoveredOrderId) : null
     const accountabilityFlag = await ctx.db.query("opsFlags").withIndex("by_order", (q) => q.eq("orderId", id)).filter((q) => q.eq(q.field("status"), "open")).first()
     const customerStats = await statsForPhone(ctx, order.phone, customer)
+    const partReturns = (await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", id)).collect())
+      .filter((c) => !c.deletedAt).map((c) => ({ _id: c._id, label: invoiceLabel(c), status: c.status }))
+    const partReturnOf = order.partReturnOfId ? await ctx.db.get(order.partReturnOfId) : null
     return {
+      partReturns, partReturnOf: partReturnOf ? { _id: partReturnOf._id, label: invoiceLabel(partReturnOf) } : null,
       missing: false as const,
       order, events, payments, customer, customerStats, locationName: location?.name ?? "",
       partner: partner ? { _id: partner._id, name: partner.name, provider: partner.provider } : null,
@@ -775,6 +779,8 @@ export async function applyStatus(ctx: MutationCtx, order: Doc<"orders">, to: Or
    */
   const sameStatusEdit = from === to && !!reason && reason !== order.reason
   if (from === to && !sameStatusEdit) return
+  // a parcel Pathao delivered only in part is never returned as a whole: pick the pairs that came back (Return one item)
+  if ((to === "pending_returned" || to === "returned") && !opts.force && (await partialNeedsSplit(ctx, order))) throw new ConvexError(PARTIAL_MSG(invoiceLabel(order)))
   if (!opts.force && !sameStatusEdit && !canTransition(from, to)) throw new ConvexError(`${invoiceLabel(order)}: can't move ${STATUS_LABEL[from]} → ${STATUS_LABEL[to]}`)
   // Approving an order with a pre-order product sends it to Pre-Order (it waits there until the product arrives)
   const poFrom = to === "approved" && !opts.quiet && ["pending", "on_hold", "cancelled"].includes(from) ? await preOrderOrigin(ctx, order.items) : null
@@ -783,9 +789,8 @@ export async function applyStatus(ctx: MutationCtx, order: Doc<"orders">, to: Or
     await ctx.db.patch(order._id, { preOrder: true, preOrderFrom: poFrom })
     await logOrder(ctx, order._id, `Has a pre-order product (${poFrom === "china" ? "China" : "Bangladesh"}) — moved to Pre-Order instead of Approved`, byName)
   }
+  // (a returned exchange parcel's pairs go back into the main warehouse's stock: moveOrderStock does it, Emon 27 Dec)
   await moveOrderStock(ctx, order, from, to, byName)
-  // a returned exchange parcel's pairs go back into the main warehouse's stock (Emon, 27 Dec)
-  if (to === "returned" && STATUS_BUCKET[from] !== "available") await exchangeReturnToMain(ctx, order, byName)
   await updateCustomerStats(ctx, order, from, to)
   const now = Date.now()
   const patch: Partial<Doc<"orders">> = { status: to, statusChangedAt: now, updatedAt: now }
@@ -995,14 +1000,24 @@ export const fastAction = mutation({
     const me = await requirePerm(ctx, "orders.view")
     const ids: Id<"orders">[] = []
     const notFound: string[] = []
+    const partDone: string[] = []
     for (const raw of codes.map((c) => c.trim()).filter(Boolean)) {
       const num = Number(raw.replace(/^bb-?/i, ""))
       let o = Number.isFinite(num) && num > 0 ? await ctx.db.query("orders").withIndex("by_invoice", (q) => q.eq("invoiceNo", num)).first() : null
       if (!o) o = await ctx.db.query("orders").withIndex("by_consignment", (q) => q.eq("consignmentId", raw)).first()
       if (!o) o = await ctx.db.query("orders").withIndex("by_invoice_code", (q) => q.eq("invoiceCode", raw.toUpperCase())).first()
-      if (o) ids.push(o._id); else notFound.push(raw)
+      if (!o) { notFound.push(raw); continue }
+      // a part-returned parcel: the pairs that come back are their own Pending Return order, so scanning the parcel
+      // (its invoice or Pathao ID) marks THAT order, never the pairs the customer kept
+      if ((to === "returned" || to === "damaged") && isDelivered(o.status as OrderStatus)) {
+        const parts = (await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", o!._id)).collect()).filter((c) => !c.deletedAt)
+        const open = parts.filter((c) => c.status === "pending_returned")
+        if (open.length) { for (const c of open) ids.push(c._id); continue }
+        if (parts.length) { partDone.push(`${invoiceLabel(o)}: the pair(s) that came back are already on ${parts.map((c) => `${invoiceLabel(c)} (${STATUS_LABEL[c.status as OrderStatus]})`).join(", ")}; the rest was delivered`); continue }
+      }
+      ids.push(o._id)
     }
-    const errors: string[] = notFound.map((n) => `${n}: not found`)
+    const errors: string[] = [...notFound.map((n) => `${n}: not found`), ...partDone]
     const moved: string[] = []
     // what the scan screen shows for each parcel: status, when it was last scanned, and look-alike parcels
     const details: {
@@ -1064,7 +1079,15 @@ export const systemStatus = internalMutation({
       undoReturn = !!last && /^pathao/i.test(last.byName)
     }
     if (!undoReturn && !canTransition(order.status as OrderStatus, to)) return false
+    // Pathao "Partial Delivery": the customer kept some pairs and the rest come back. The order is Delivered for what
+    // was kept; the team picks the pairs coming back (Return one item) and scans them in when they arrive.
+    const partial = /partial/i.test(note) && (to === "delivered_due" || to === "delivered_paid")
+    if ((to === "pending_returned" || to === "returned") && (await partialNeedsSplit(ctx, order))) return false
     await applyStatus(ctx, order, to, byName ?? "Pathao sync", note, { systemReason: true, force: undoReturn })
+    if (partial && !order.partialDeliveryAt) {
+      await ctx.db.patch(id, { partialDeliveryAt: Date.now() })
+      await logOrder(ctx, id, "Pathao delivered only part of this parcel: open Return one item and pick the pair(s) coming back", byName ?? "Pathao sync")
+    }
     if (undoReturn) {
       // the "return call overdue" case no longer applies — the parcel was delivered
       for (const f of await ctx.db.query("opsFlags").withIndex("by_order", (q) => q.eq("orderId", id)).collect()) {
@@ -1441,9 +1464,17 @@ export const splitReturn = mutation({
     const me = await requirePerm(ctx, "orders.edit")
     const o = await ctx.db.get(a.id)
     if (!o || o.deletedAt) throw new ConvexError("Order not found")
+    return await splitReturnCore(ctx, o, a.lines, a.reason, me.staff.name)
+  },
+})
+
+/** Pathao delivered only part of a parcel (the customer kept some pairs, the rest come back), or a customer returns one
+ *  item later: the returned units become their own Pending Return order (partReturnOfId), the original keeps what the
+ *  customer kept and stays Delivered. Shared by splitReturn and the partial-delivery repair. */
+export async function splitReturnCore(ctx: MutationCtx, o: Doc<"orders">, lines: { index: number; qty: number }[], reasonIn: string | undefined, byName: string) {
     if (!isDelivered(o.status)) throw new ConvexError("Only a delivered (or partly delivered) order can return one item")
     const want = new Map<number, number>()
-    for (const l of a.lines) {
+    for (const l of lines) {
       if (!Number.isInteger(l.qty) || l.qty <= 0) continue
       want.set(l.index, (want.get(l.index) ?? 0) + l.qty)
     }
@@ -1465,7 +1496,7 @@ export const splitReturn = mutation({
     if (kept.length === 0) throw new ConvexError("That is every item — use Change status → Pending Return for the whole order")
     const now = Date.now()
     const label = invoiceLabel(o)
-    const reason = a.reason?.trim()
+    const reason = reasonIn?.trim()
     const what = back.map((i) => `${i.name}${i.attrs ? ` / ${i.attrs}` : ""} ×${i.qty}`).join(", ")
 
     // the returned part, as its own order waiting to come back
@@ -1475,7 +1506,7 @@ export const splitReturn = mutation({
       invoiceNo, status: "pending_returned", source: o.source, customerId: o.customerId, customerName: o.customerName, phone: o.phone, email: o.email,
       address: o.address, cityName: o.cityName, zoneName: o.zoneName, areaName: o.areaName, locationId: o.locationId, deliveryType: o.deliveryType,
       items: back, subtotal: rt.subtotal, discount: 0, deliveryFee: 0, paidAmount: 0, total: rt.total, due: 0,
-      paymentMethod: o.paymentMethod, courier: "manual", callCount: 0, createdByName: me.staff.name, createdAt: now, updatedAt: now, statusChangedAt: now,
+      paymentMethod: o.paymentMethod, courier: "manual", callCount: 0, createdByName: byName, createdAt: now, updatedAt: now, statusChangedAt: now,
       noteCount: 0, itemCount: back.reduce((s, i) => s + i.qty, 0), hasUpsell: false, partReturnOfId: o._id,
       reason: reason || undefined,
       additionalInfo: `PART-RETURN of ${label}${o.consignmentId ? ` — Pathao ID ${o.consignmentId}` : ""}`,
@@ -1483,8 +1514,8 @@ export const splitReturn = mutation({
     })
     await bumpStatusCount(ctx, "pending_returned", 1)
     const child = (await ctx.db.get(childId))!
-    await moveOrderStock(ctx, child, o.status, "pending_returned", me.staff.name) // sold → returning
-    await logOrder(ctx, childId, `Part-return of ${label} — ${what}${reason ? ` — ${reason}` : ""}`, me.staff.name)
+    await moveOrderStock(ctx, child, o.status, "pending_returned", byName) // sold → returning
+    await logOrder(ctx, childId, `Part-return of ${label} — ${what}${reason ? ` — ${reason}` : ""}. Scan ${label} or its Pathao ID when it comes back: the scan marks this order Returned`, byName)
 
     // the original keeps only what the customer kept
     const t = orderTotals(kept, o.discount, o.deliveryFee, 0)
@@ -1493,11 +1524,58 @@ export const splitReturn = mutation({
       items: kept, subtotal: t.subtotal, total: t.total, paidAmount, due: Math.max(0, t.total - paidAmount),
       itemCount: kept.reduce((s, i) => s + i.qty, 0), purchaseCost: await computePurchaseCost(ctx, kept), updatedAt: now,
     })
-    await logOrder(ctx, o._id, `Part-return: ${what} sent to return order BB-${invoiceNo}${reason ? ` — ${reason}` : ""}. Total ৳${o.total} → ৳${t.total}`, me.staff.name)
+    await logOrder(ctx, o._id, `Part-return: ${what} sent to return order BB-${invoiceNo}${reason ? ` — ${reason}` : ""}. Total ৳${o.total} → ৳${t.total}`, byName)
 
     const c = await ctx.db.get(o.customerId)
     if (c) await ctx.db.patch(c._id, { returnedCount: c.returnedCount + 1, totalSpent: Math.max(0, c.totalSpent - (o.total - t.total)) })
     return { orderId: childId, invoiceNo }
+}
+
+/** Open part-return orders of an order (the pairs still on their way back). */
+export async function openPartReturns(ctx: QueryCtx, orderId: Id<"orders">) {
+  return (await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", orderId)).collect())
+    .filter((c) => !c.deletedAt && c.status === "pending_returned")
+}
+
+/** A parcel Pathao delivered only in part, with no part-return made yet: a whole-order return would put the pairs the
+ *  customer kept back on the shelf and wipe the money they paid (BB-13072, BB-12847 in Dec). */
+async function partialNeedsSplit(ctx: QueryCtx, o: Doc<"orders">) {
+  if (!o.partialDeliveryAt || !isDelivered(o.status)) return false
+  return !(await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", o._id)).first())
+}
+const PARTIAL_MSG = (label: string) => `${label}: Pathao delivered only part of this parcel. Open the order, tap “Return one item” and pick the pair(s) that came back (a whole return would put the kept pairs back in stock)`
+
+/** One-time repair of a partial delivery handled before 28 Dec. `back` = the pairs that came back (by SKU). If the
+ *  order was marked Returned as a whole, it goes back to Delivered · Paid first (no messages to the customer) and the
+ *  part that came back is marked Returned; if it is still Delivered, the part becomes Pending Return. */
+export const repairPartialDelivery = internalMutation({
+  args: { invoiceNo: v.number(), back: v.array(v.object({ sku: v.string(), qty: v.number() })), note: v.string() },
+  handler: async (ctx, a) => {
+    let o = await ctx.db.query("orders").withIndex("by_invoice", (q) => q.eq("invoiceNo", a.invoiceNo)).first()
+    if (!o || o.deletedAt) return { done: false, why: "not found" }
+    if (await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", o!._id)).first()) return { done: false, why: "already split" }
+    const by = "System (partial delivery repair)"
+    const wasReturned = o.status === "returned"
+    if (!wasReturned && !isDelivered(o.status)) return { done: false, why: `status ${o.status}` }
+    const lines: { index: number; qty: number }[] = []
+    for (const b of a.back) {
+      const idx = o.items.findIndex((i) => i.sku.trim().toUpperCase() === b.sku.trim().toUpperCase())
+      if (idx < 0 || o.items[idx].qty < b.qty) return { done: false, why: `${b.sku} ×${b.qty} not on the order` }
+      lines.push({ index: idx, qty: b.qty })
+    }
+    await ctx.db.patch(o._id, { partialDeliveryAt: o.partialDeliveryAt ?? o.deliveredAt ?? Date.now() })
+    if (wasReturned) {
+      await applyStatus(ctx, o, "delivered_paid", by, undefined, { force: true, quiet: true })
+      const c = await ctx.db.get(o.customerId)
+      if (c) await ctx.db.patch(c._id, { returnedCount: Math.max(0, c.returnedCount - 1) }) // the split below counts the return once
+    }
+    o = (await ctx.db.get(o._id))!
+    const res = await splitReturnCore(ctx, o, lines, a.note, by)
+    if (wasReturned) {
+      const child = (await ctx.db.get(res.orderId))!
+      await applyStatus(ctx, child, "returned", by, undefined, { quiet: true }) // the pair is already back on the shelf
+    }
+    return { done: true, child: `BB-${res.invoiceNo}`, wasReturned }
   },
 })
 

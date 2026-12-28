@@ -147,11 +147,27 @@ export async function moveOrderStock(
   const b = STATUS_BUCKET[to]
   if (a === b) return
   const reason = `Order ${invoiceLabel(order)}: ${STATUS_LABEL[from]} → ${STATUS_LABEL[to]}`
+  // An exchange warehouse has no shelf of its own: an exchange parcel's pair is packed from the main warehouse of the
+  // same city, and a returned one goes back there (Emon, 27-28 Dec). So the Available side of an exchange order's move
+  // is the main warehouse; Committed / In transit / Returning stay on the exchange warehouse with the order. Before
+  // this, exchange orders took their pairs out of the exchange warehouse, which then read below zero (-3 on a size)
+  // while the main warehouse still counted pairs that had left.
+  const home = a === "available" || b === "available" ? await availableHome(ctx, order.locationId) : order.locationId
+  const at = (bucket: Bucket) => (bucket === "available" ? home : order.locationId)
   for (const item of order.items) {
     if (!item.variantId) continue
-    await bumpStock(ctx, { variantId: item.variantId, locationId: order.locationId, bucket: a, change: -item.qty, reason, byName, orderId: order._id })
-    await bumpStock(ctx, { variantId: item.variantId, locationId: order.locationId, bucket: b, change: item.qty, reason, byName, orderId: order._id })
+    await bumpStock(ctx, { variantId: item.variantId, locationId: at(a), bucket: a, change: -item.qty, reason, byName, orderId: order._id })
+    await bumpStock(ctx, { variantId: item.variantId, locationId: at(b), bucket: b, change: item.qty, reason, byName, orderId: order._id })
   }
+}
+
+/** Where an order's free (Available) pairs live: its own warehouse, or for an exchange warehouse (no courier, not an
+ *  outlet) the main warehouse of the same city. */
+export async function availableHome(ctx: QueryCtx, locationId: Id<"locations">): Promise<Id<"locations">> {
+  const loc = await ctx.db.get(locationId)
+  if (!loc || !loc.noCourier || loc.isOutlet) return locationId
+  const main = await mainWarehouseFor(ctx, loc)
+  return main?._id ?? locationId
 }
 
 /** The main warehouse an exchange warehouse belongs to: same city (Dhaka with Dhaka, CTG/Chattogram with CTG), else

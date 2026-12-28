@@ -8,7 +8,7 @@ import { internalAction, internalQuery, query, action } from "./_generated/serve
 import { internalMutation, mutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import type { Id } from "./_generated/dataModel"
-import { currentStaff, getSetting, requirePerm, setSetting } from "./lib"
+import { currentStaff, getSetting, mainWarehouseFor, requirePerm, setSetting } from "./lib"
 
 const API = "2026-04"
 type Conf = { shop: string; clientId: string; on: boolean }
@@ -195,10 +195,18 @@ export const targets = internalQuery({
     const locs = (await ctx.db.query("locations").collect()).filter((l) => l.shopifyLocationId && !l.noCourier)
     const shopLocOf = new Map(locs.map((l) => [l._id as string, l.shopifyLocationId!]))
     const held = new Map<string, number>() // variantId|shopLoc -> pairs in pending/on hold orders
+    // A pending exchange order's pair sits in its main warehouse's Available (lib.ts moveOrderStock), so it is held there
+    const exchangeShopLoc = new Map<string, string>()
+    for (const l of await ctx.db.query("locations").collect()) {
+      if (!l.noCourier || l.isOutlet) continue
+      const main = await mainWarehouseFor(ctx, l)
+      const sl = main ? shopLocOf.get(main._id) : undefined
+      if (sl) exchangeShopLoc.set(l._id as string, sl)
+    }
     for (const st of HELD) {
       for (const o of await ctx.db.query("orders").withIndex("by_status", (q) => q.eq("status", st as any)).collect()) {
         if (o.deletedAt) continue
-        const sl = shopLocOf.get(o.locationId)
+        const sl = shopLocOf.get(o.locationId) ?? exchangeShopLoc.get(o.locationId as string)
         if (!sl) continue
         for (const i of o.items) if (i.variantId) held.set(`${i.variantId}|${sl}`, (held.get(`${i.variantId}|${sl}`) ?? 0) + i.qty)
       }

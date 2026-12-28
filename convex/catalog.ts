@@ -11,6 +11,7 @@ import { applyTestStock, fakeOf } from "./stockCheck"
 import { moveOne } from "./outlets"
 import { variantLabel } from "./variantLabel"
 import { newestByCreated } from "./orderFind"
+import { orderLinesReady, ordersOfVariant } from "./orderLines"
 import { INV_META_READY, metaGone, type InvMetaVariant } from "./invMeta"
 export { variantLabel }
 
@@ -759,7 +760,9 @@ export const saveProductFeatures = mutation({
   },
 })
 
-/** Newest orders that contain one size of a product — customer, date, status — for the product page. Called once per size (not live). */
+/** Orders that contain one size of a product — customer, date, status — newest first, for the product page. Called
+ *  once per size (not live). Every order of the size, however old (up to 200 on screen), from the orders-of-one-size
+ *  rows (convex/orderLines.ts); until those are filled, the newest 500 orders as before. */
 export const recentOrdersForVariant = query({
   args: { variantId: v.id("variants") },
   handler: async (ctx, { variantId }) => {
@@ -769,18 +772,26 @@ export const recentOrdersForVariant = query({
     if (!variant) return []
     const sku = variant.sku.trim().toUpperCase()
     const out: { _id: Id<"orders">; invoice: string; customerName: string; phone: string; createdAt: number; status: string; qty: number; source: string }[] = []
+    const row = (o: Doc<"orders">, qty: number) => ({ _id: o._id, invoice: invoiceLabel(o), customerName: o.customerName, phone: o.phone, createdAt: o.createdAt, status: o.status, qty, source: o.source })
+    if (await orderLinesReady(ctx)) {
+      const { rows } = await ordersOfVariant(ctx, variantId, sku, RECENT_ORDERS_MAX)
+      const docs = await Promise.all(rows.map((r) => ctx.db.get(r.orderId)))
+      docs.forEach((o, i) => { if (o && !o.deletedAt) out.push(row(o, rows[i].qty)) })
+      return out
+    }
     // newest 500 orders (~2 weeks): reading 1500 full orders took up to 30 s on the single-CPU server
     for (const o of await newestByCreated(ctx, "orders", 500)) {
       if (o.deletedAt) continue
       let qty = 0
       for (const i of o.items) if ((i.variantId as string | undefined) === (variantId as string) || (!i.variantId && (i.sku ?? "").trim().toUpperCase() === sku)) qty += i.qty
       if (!qty) continue
-      out.push({ _id: o._id, invoice: invoiceLabel(o), customerName: o.customerName, phone: o.phone, createdAt: o.createdAt, status: o.status, qty, source: o.source })
+      out.push(row(o, qty))
       if (out.length >= 20) break
     }
     return out
   },
 })
+const RECENT_ORDERS_MAX = 200
 
 /** One-time: a product's colour was named wrongly. Swaps the colour word in the product name and its variants' title / attrs. */
 export const renameColour = internalMutation({

@@ -166,15 +166,15 @@ function RecentOrders({ variantId, sizeTitle }: { variantId: Id<"variants">; siz
   }, [convex, variantId])
   return (
     <div>
-      <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recent orders · size {sizeTitle}</div>
+      <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recent orders · size {sizeTitle}{rows && rows.length > 0 ? ` · ${rows.length}${rows.length >= 200 ? " newest" : ""}` : ""}</div>
       {rows === null ? (
         <div className="rounded-lg border px-3 py-4 text-sm text-muted-foreground">Loading…</div>
       ) : rows.length === 0 ? (
         <div className="rounded-lg border px-3 py-4 text-sm text-muted-foreground">No recent orders for this size.</div>
       ) : (
-        <div className="overflow-x-auto rounded-lg border">
+        <div className="max-h-[28rem] overflow-auto rounded-lg border">
           <table className="w-full text-sm">
-            <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
+            <thead className="sticky top-0 bg-muted text-left text-xs text-muted-foreground">
               <tr><th className="px-3 py-2 font-medium">Order</th><th className="px-3 py-2 font-medium">Customer</th><th className="px-3 py-2 font-medium">Date</th><th className="px-3 py-2 text-right font-medium">Qty</th><th className="px-3 py-2 font-medium">Status</th></tr>
             </thead>
             <tbody>

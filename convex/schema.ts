@@ -432,6 +432,7 @@ export default defineSchema({
     isExchange: v.optional(v.boolean()),
     exchangeOfId: v.optional(v.id("orders")),
     partReturnOfId: v.optional(v.id("orders")), // a separate return order made from one item of a delivered order
+    partialDeliveryAt: v.optional(v.number()), // Pathao delivered only part of the parcel (customer kept some pairs)
     ipAddress: v.optional(v.string()),
     origin: v.optional(v.string()),
     campaignId: v.optional(v.string()),
@@ -471,6 +472,7 @@ export default defineSchema({
     mission: v.optional(v.string()), // sales mission this order belongs to (e.g. "delta" = Operation Delta Force), see convex/mission.ts
   })
     .index("by_mission", ["mission", "createdAt"])
+    .index("by_part_return", ["partReturnOfId"])
     .index("by_status", ["status", "createdAt"])
     .index("by_exchange", ["isExchange", "createdAt"])
     .index("by_status_changed", ["status", "statusChangedAt"])
@@ -799,6 +801,17 @@ export default defineSchema({
     k: v.array(v.string()), // item SKUs, lower case
     d: v.optional(v.boolean()), // order is deleted (kept so the newest-1500 window matches the orders table)
   }).index("by_order", ["orderId"]).index("by_created", ["createdAt", "oct"]),
+
+  // Orders of one size, all time: one tiny row per size per order, kept in step with every order change by the same
+  // triggers as orderFind (convex/orderLines.ts). The product page's "Recent orders" reads these by index.
+  orderLines: defineTable({
+    orderId: v.id("orders"),
+    variantId: v.optional(v.id("variants")),
+    sku: v.string(), // upper case
+    qty: v.number(),
+    createdAt: v.number(), // the order's createdAt
+    d: v.optional(v.boolean()), // order is deleted
+  }).index("by_order", ["orderId"]).index("by_variant", ["variantId", "createdAt"]).index("by_sku", ["sku", "createdAt"]),
 
   // Inventory page summary: one small row per product (name, on/off, and per size SKU, label, prices, on/off and
   // stock per location), kept in step with products, variants and stock by triggers. See convex/invMeta.ts.

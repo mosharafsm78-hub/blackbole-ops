@@ -6,6 +6,7 @@ import { v } from "convex/values"
 import { internalMutation } from "./metaWrap"
 import { internal } from "./_generated/api"
 import { ORDER_FIND_CHECK, ORDER_FIND_READY, syncOrderFind } from "./orderFind"
+import { syncOrderLines } from "./orderLines"
 
 const PAGE = 200
 const mode = v.union(v.literal("backfill"), v.literal("check"))
@@ -38,7 +39,10 @@ export const step = internalMutation({
     let next: { phase: "orders" | "rows"; cursor: string | null } | null
     if (a.phase === "orders") {
       const page = await ctx.db.query("orders").paginate({ cursor: a.cursor, numItems: PAGE })
-      for (const o of page.page) if (await syncOrderFind(ctx, o._id, o)) fixed++
+      for (const o of page.page) {
+        if (await syncOrderFind(ctx, o._id, o)) fixed++
+        await syncOrderLines(ctx, o._id, o) // orders-of-one-size rows too (convex/orderLines.ts); not counted as search fixes
+      }
       next = page.isDone ? { phase: "rows", cursor: null } : { phase: "orders", cursor: page.continueCursor }
     } else {
       // rows whose order no longer exists

@@ -10,6 +10,7 @@
 // reading the orders table directly.
 import type { GenericMutationCtx, GenericQueryCtx } from "convex/server"
 import type { DataModel, Doc, Id } from "./_generated/dataModel"
+import { orderLinesTrigger } from "./orderLines"
 
 export const ORDER_FIND_READY = "orderFind:ready:v1"
 export const ORDER_FIND_CHECK = "orderFind:lastCheck"
@@ -104,6 +105,8 @@ export async function orderFindTrigger(ctx: MCtx, ch: Change<Doc<"orders">>) {
 
 export function registerOrderFind(triggers: { register: (table: any, fn: any) => void }) {
   triggers.register("orders", orderFindTrigger)
+  // orders of one size for the product page (convex/orderLines.ts): same triggers, so it is never behind either
+  triggers.register("orders", orderLinesTrigger)
 }
 
 export async function orderFindReady(ctx: QCtx): Promise<boolean> {

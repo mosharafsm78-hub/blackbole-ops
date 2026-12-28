@@ -326,6 +326,24 @@ function OrderPage() {
             {canCsat && <button type="button" onClick={() => setCsatOpen(true)} className="shrink-0 text-xs font-semibold underline underline-offset-2 hover:opacity-80">Edit</button>}
           </div>
         )}
+        {(o as any).partialDeliveryAt && ["delivered_due", "delivered_paid"].includes(status) && (data.partReturns ?? []).length === 0 && (
+          <div className="mx-5 mt-2 flex items-center justify-between gap-2 rounded-md bg-tone-amber-bg px-3 py-1.5 text-sm text-tone-amber">
+            <span>Pathao delivered only part of this parcel. Pick the pair(s) coming back with Return one item; the rest stays Delivered.</span>
+            {can("orders.edit") && <button type="button" onClick={() => setPartOpen(true)} className="shrink-0 text-xs font-semibold underline underline-offset-2 hover:opacity-80">Return one item</button>}
+          </div>
+        )}
+        {(data.partReturns ?? []).length > 0 && (
+          <div className="mx-5 mt-2 rounded-md bg-tone-amber-bg px-3 py-1.5 text-sm text-tone-amber">
+            Part returned — {data.partReturns.map((c: any, i: number) => (
+              <span key={c._id}>{i > 0 ? ", " : ""}<Link to="/order" search={{ id: c._id }} className="font-semibold underline underline-offset-2">{c.label}</Link> ({STATUS_LABEL[c.status as OrderStatus] ?? c.status})</span>
+            ))}. Scanning this parcel marks that return order.
+          </div>
+        )}
+        {data.partReturnOf && (
+          <div className="mx-5 mt-2 rounded-md bg-tone-amber-bg px-3 py-1.5 text-sm text-tone-amber">
+            Pairs coming back from <Link to="/order" search={{ id: data.partReturnOf._id }} className="font-semibold underline underline-offset-2">{data.partReturnOf.label}</Link> (the rest of that order was delivered)
+          </div>
+        )}
         {data.recoveryOf && (
           <div className="mx-5 mt-2 rounded-md bg-tone-violet-bg px-3 py-1.5 text-sm text-tone-violet">
             Recovery order — replaces <Link to="/order" search={{ id: data.recoveryOf._id }} className="font-semibold underline underline-offset-2">{data.recoveryOf.label}</Link>

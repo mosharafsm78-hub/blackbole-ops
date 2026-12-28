@@ -5597,5 +5597,57 @@
       "startDay": "2026-12-21",
       "endDay": "2026-12-30"
     }
+  },
+  {
+    "id": "2026-12-28-order-lines-backfill",
+    "fn": "orderLinesJobs:start",
+    "args": {}
+  },
+  {
+    "id": "2026-12-28-exchange-warehouses-settle",
+    "fn": "exchangeStock:settleExchangeWarehouses",
+    "args": {}
+  },
+  {
+    "id": "2026-12-28-partial-13072",
+    "fn": "orders:repairPartialDelivery",
+    "args": {
+      "invoiceNo": 13072,
+      "back": [
+        {
+          "sku": "BB-SH-BVCL-OLIVE-41",
+          "qty": 1
+        }
+      ],
+      "note": "Pathao partial delivery: 1 of 2 pairs kept (Pathao collected 1980)"
+    }
+  },
+  {
+    "id": "2026-12-28-partial-12847",
+    "fn": "orders:repairPartialDelivery",
+    "args": {
+      "invoiceNo": 12847,
+      "back": [
+        {
+          "sku": "BB-SN-BKSN-EV-42",
+          "qty": 1
+        }
+      ],
+      "note": "Pathao partial delivery: Titan delivered, sneaker came back (Pathao collected 560)"
+    }
+  },
+  {
+    "id": "2026-12-28-partial-12918",
+    "fn": "orders:repairPartialDelivery",
+    "args": {
+      "invoiceNo": 12918,
+      "back": [
+        {
+          "sku": "BB-SH-VBSPC-CBR-44",
+          "qty": 1
+        }
+      ],
+      "note": "Pathao partial delivery: Pathao collected 1460, so the 1380 pair was kept"
+    }
   }
 ]
