@@ -212,9 +212,12 @@ function Meter({ value, max, tone = "bg-tone-blue" }: { value: number; max: numb
   )
 }
 
-function saveFile(name: string, rows: Record<string, unknown>[], kind: "csv" | "xlsx" = "csv") {
+function saveFile(name: string, rows: Record<string, unknown>[], kind: "csv" | "xlsx" = "csv", columns?: string[]) {
   if (!rows.length) return toast.error("Nothing to download")
-  const ws = XLSX.utils.json_to_sheet(rows)
+  // a saved report's rows come back with their keys in A-Z order: its columns list keeps the order it was built in
+  const header = columns?.length ? columns : undefined
+  const ws = XLSX.utils.json_to_sheet(rows, header ? { header } : undefined)
+  if (header) ws["!cols"] = header.map((h) => ({ wch: Math.min(48, Math.max(h.length + 2, ...rows.slice(0, 300).map((r) => String(r[h] ?? "").length + 1))) }))
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, "Report")
   XLSX.writeFile(wb, `${name.replace(/[^\w-]+/g, "-")}.${kind}`, { bookType: kind })
@@ -413,8 +416,8 @@ function ReportView({ id, onClose }: { id: Id<"reports">; onClose: () => void })
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
         <h2 className="flex-1 text-sm font-semibold">#{r.code} · {r.label}</h2>
         {r.status === "ready" && <>
-          <Button size="sm" variant="outline" onClick={() => saveFile(name, rows, "xlsx")}><Download className="size-4" /> Excel</Button>
-          <Button size="sm" variant="outline" onClick={() => saveFile(name, rows, "csv")}><Download className="size-4" /> CSV</Button>
+          <Button size="sm" variant="outline" onClick={() => saveFile(name, rows, "xlsx", cols)}><Download className="size-4" /> Excel</Button>
+          <Button size="sm" variant="outline" onClick={() => saveFile(name, rows, "csv", cols)}><Download className="size-4" /> CSV</Button>
         </>}
         <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
       </div>

@@ -56,25 +56,54 @@ export const paymentsPage = internalQuery({
   },
 })
 
+// Letter sizes in wearing order (a plain text sort would put L before S).
+const LETTER = ["XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "2XL", "XXXL", "3XL", "4XL", "5XL"]
+function cmpPart(a: string, b: string) {
+  const na = Number(a), nb = Number(b)
+  if (a !== "" && b !== "" && Number.isFinite(na) && Number.isFinite(nb)) return na - nb
+  const la = LETTER.indexOf(a.toUpperCase()), lb = LETTER.indexOf(b.toUpperCase())
+  if (la >= 0 && lb >= 0) return la - lb
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+}
+/** Sizes within one product: colour, then size (34, 35 … 44; XS, S, M, L), part by part of "Brown / 37". */
+export function cmpVariant(a: string, b: string) {
+  const pa = a.split(/\s*\/\s*/), pb = b.split(/\s*\/\s*/)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const c = cmpPart(pa[i] ?? "", pb[i] ?? "")
+    if (c) return c
+  }
+  return 0
+}
+
+/** "By Product Stock Summary": one row per size, grouped by product and sorted by size, columns in reading order:
+ *  Product, Size / Variant, SKU, Available, then each warehouse's Available (default warehouse first, outlets last),
+ *  then the other stock buckets and values (Emon / Saju, 28 Dec). Numbers are the stock rows exactly as before. */
 export const stockRows = internalQuery({
   args: {},
   handler: async (ctx) => {
     const variants = await ctx.db.query("variants").collect()
     const products = new Map((await ctx.db.query("products").collect()).map((p) => [p._id as string, p]))
     const stock = await ctx.db.query("stock").collect()
-    const locs = await ctx.db.query("locations").collect()
-    return variants.map((vr) => {
-      const rows = stock.filter((s) => s.variantId === vr._id)
-      const by = (b: keyof Doc<"stock">) => rows.reduce((s, r) => s + ((r[b] as number) ?? 0), 0)
-      const perLoc = Object.fromEntries(locs.map((l) => [l.name, rows.find((r) => r.locationId === l._id)?.available ?? 0]))
+    const byVariant = new Map<string, Doc<"stock">[]>()
+    for (const r of stock) { const k = r.variantId as string; const l = byVariant.get(k); if (l) l.push(r); else byVariant.set(k, [r]) }
+    const rank = (l: Doc<"locations">) => (l.isDefault ? 0 : l.isOutlet ? 3 : l.noCourier ? 2 : 1) + (l.active ? 0 : 4)
+    const locs = (await ctx.db.query("locations").collect()).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    const rows = variants.map((vr) => {
+      const lines = byVariant.get(vr._id as string) ?? []
+      const by = (b: keyof Doc<"stock">) => lines.reduce((s, r) => s + ((r[b] as number) ?? 0), 0)
+      const perLoc = Object.fromEntries(locs.map((l) => [l.name, lines.find((r) => r.locationId === l._id)?.available ?? 0]))
       return {
-        SKU: vr.sku, Product: products.get(vr.productId)?.name ?? "", Variant: variantLabel(vr),
+        Product: products.get(vr.productId)?.name ?? "", "Size / Variant": variantLabel(vr), SKU: vr.sku,
+        Available: by("available"),
         ...perLoc,
-        Available: by("available"), Processing: by("processing"), "In transit": by("inTransit"), Returning: by("returning"),
+        Processing: by("processing"), "In transit": by("inTransit"), Returning: by("returning"),
         Damaged: by("damaged"), Wastage: by("wastage"), Expired: by("expired"),
         "Stock value": by("available") * vr.price, "Purchase cost": by("available") * vr.purchasePrice,
       }
     })
+    rows.sort((a, b) => a.Product.localeCompare(b.Product, undefined, { sensitivity: "base" }) || cmpVariant(a["Size / Variant"], b["Size / Variant"]) || a.SKU.localeCompare(b.SKU))
+    const columns = ["Product", "Size / Variant", "SKU", "Available", ...locs.map((l) => l.name), "Processing", "In transit", "Returning", "Damaged", "Wastage", "Expired", "Stock value", "Purchase cost"]
+    return { columns, rows }
   },
 })
 
@@ -279,8 +308,10 @@ export const generate = internalAction({
       const def = REPORT_TYPES.find((r) => r.key === type)
       if (!def) throw new ConvexError("Unknown report type")
       let rows: Record<string, any>[] = []
+      let fixedColumns: string[] | null = null // a row read back from Convex has its keys in A-Z order, so say the order
       if (type === "stock_summary") {
-        rows = await ctx.runQuery(internal.reports.stockRows, {})
+        const res = await ctx.runQuery(internal.reports.stockRows, {})
+        rows = res.rows; fixedColumns = res.columns
       } else if (type === "payments") {
         let cursor: string | null = null
         do {
@@ -302,7 +333,7 @@ export const generate = internalAction({
         } while (cursor)
         rows = build(type, orders, from, to, source)
       }
-      const columns = rows.length ? Object.keys(rows[0]) : []
+      const columns = fixedColumns ?? (rows.length ? Object.keys(rows[0]) : [])
       await ctx.runMutation(internal.reports.saveResult, { id, status: "ready", columns, rows: rows.slice(0, 20000) })
     } catch (e) {
       await ctx.runMutation(internal.reports.saveResult, { id, status: "failed", error: e instanceof Error ? e.message : String(e) })

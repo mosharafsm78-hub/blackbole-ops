@@ -34,3 +34,29 @@ describe("big reports", () => {
     expect(splitRows([{ a: "x".repeat(10) }, { a: "y".repeat(10) }], 20)).toHaveLength(2)
   })
 })
+
+describe("stock summary layout", () => {
+  it("reads Product, Size, SKU, Available, then each warehouse; grouped by product, sizes in order", async () => {
+    const { cmpVariant } = await import("../../convex/reports")
+    expect(["Brown / 38", "Black / 37", "Brown / 34", "Brown / 4"].sort(cmpVariant)).toEqual(["Black / 37", "Brown / 4", "Brown / 34", "Brown / 38"])
+    expect(["XL", "S", "M", "XS", "L"].sort(cmpVariant)).toEqual(["XS", "S", "M", "L", "XL"])
+    const t = convexTest(schema, import.meta.glob("../../convex/**/*.*s"))
+    const userId = await t.run((ctx) => ctx.db.insert("users", { email: "emon@blackbole.com" }))
+    const as = t.withIdentity({ subject: `${userId}|s1` })
+    await as.mutation(api.team.claim, { name: "Emon" })
+    const def = (await as.query(api.team.listLocations, {})).find((l: any) => l.isDefault)!
+    const out = await as.mutation(api.team.saveLocation, { name: "Aaa Outlet", isDefault: false, active: true, isOutlet: true })
+    for (const [name, sizes] of [["Zeta Loafer", ["42", "40", "41"]], ["Alpha Sandal", ["44", "39"]]] as const) {
+      await as.mutation(api.catalog.saveProduct, { name, active: true, variants: sizes.map((s) => ({ sku: `${name[0]}-${s}`, title: s, weightKg: 0.4, price: 1000, purchasePrice: 400, active: true })) })
+    }
+    const vid = (await t.run((ctx) => ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", "Z-41")).unique()))!._id
+    await as.mutation(api.catalog.receiveStock, { locationId: def._id, updateCost: false, items: [{ variantId: vid, qty: 3, unitCost: 400 }] })
+    const r: any = await t.query(internal.reports.stockRows, {})
+    expect(r.columns.slice(0, 5)).toEqual(["Product", "Size / Variant", "SKU", "Available", def.name])
+    expect(r.columns.indexOf("Aaa Outlet")).toBeGreaterThan(r.columns.indexOf(def.name))
+    expect(r.columns.slice(-8)).toEqual(["Processing", "In transit", "Returning", "Damaged", "Wastage", "Expired", "Stock value", "Purchase cost"])
+    expect(r.rows.map((x: any) => x.SKU)).toEqual(["A-39", "A-44", "Z-40", "Z-41", "Z-42"])
+    expect(r.rows[3]).toMatchObject({ Available: 3, [def.name]: 3, "Aaa Outlet": 0, "Stock value": 3000, "Purchase cost": 1200 })
+    void out
+  })
+})
