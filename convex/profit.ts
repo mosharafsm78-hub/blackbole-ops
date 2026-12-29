@@ -137,7 +137,9 @@ export const ordersPage = internalQuery({
     }
     return {
       isDone: page.isDone, cursor: page.continueCursor,
-      rows: page.page.filter((o) => !o.deletedAt).map((o) => ({
+      // the old pair of an exchange coming back is a ৳0 record with no parcel of its own: the exchange order already
+      // carries that swap (no product cost, its own Pathao charge), so it adds nothing here
+      rows: page.page.filter((o) => !o.deletedAt && !(o.isExchange && o.partReturnOfId)).map((o) => ({
         id: o._id as string, invoice: o.externalName || o.invoiceCode || `BB-${o.invoiceNo}`, createdAt: o.createdAt, status: o.status, source: o.source,
         campaignId: o.campaignId ?? null, customer: o.customerName, total: o.total, isExchange: !!o.isExchange,
         consignmentId: o.consignmentId ?? null, courierCost: o.courierCost ?? null, courierFee: o.courierFee ?? null,

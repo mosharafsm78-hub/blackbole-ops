@@ -7,6 +7,7 @@ import { internal } from "./_generated/api"
 import type { Doc } from "./_generated/dataModel"
 import { currentStaff, invoiceLabel, nextCounter, requirePerm } from "./lib"
 import { STATUS_LABEL, RETURN_AT_FAULT_REASONS, type OrderStatus } from "./rules"
+import { realOf } from "./stockCheck"
 
 export const REPORT_TYPES = [
   { key: "sales_creation", label: "Sales Report by Creation", index: "by_created", field: "createdAt" },
@@ -78,9 +79,12 @@ export function cmpVariant(a: string, b: string) {
 /** "By Product Stock Summary": one row per size, grouped by product and sorted by size, columns in reading order:
  *  Product, Size / Variant, SKU, Available, then each warehouse's Available (default warehouse first, outlets last),
  *  then the other stock buckets and values (Emon / Saju, 28 Dec). Numbers are the stock rows exactly as before. */
+/*  realOnly (team, 29 Dec): "real stock" — each warehouse's Available counts only the pairs really in hand
+ *  (available − fake pairs, never below 0), and Stock value / Purchase cost use those pairs. Fake pairs are left out
+ *  of the numbers entirely; nothing in stock is changed. The other buckets (Processing, In transit…) stay as they are. */
 export const stockRows = internalQuery({
-  args: {},
-  handler: async (ctx) => {
+  args: { realOnly: v.optional(v.boolean()) },
+  handler: async (ctx, { realOnly }) => {
     const variants = await ctx.db.query("variants").collect()
     const products = new Map((await ctx.db.query("products").collect()).map((p) => [p._id as string, p]))
     const stock = await ctx.db.query("stock").collect()
@@ -91,14 +95,16 @@ export const stockRows = internalQuery({
     const rows = variants.map((vr) => {
       const lines = byVariant.get(vr._id as string) ?? []
       const by = (b: keyof Doc<"stock">) => lines.reduce((s, r) => s + ((r[b] as number) ?? 0), 0)
-      const perLoc = Object.fromEntries(locs.map((l) => [l.name, lines.find((r) => r.locationId === l._id)?.available ?? 0]))
+      const availOf = (r: Doc<"stock"> | undefined) => (!r ? 0 : realOnly ? realOf(r) : r.available)
+      const available = realOnly ? lines.reduce((s, r) => s + realOf(r), 0) : by("available")
+      const perLoc = Object.fromEntries(locs.map((l) => [l.name, availOf(lines.find((r) => r.locationId === l._id))]))
       return {
         Product: products.get(vr.productId)?.name ?? "", "Size / Variant": variantLabel(vr), SKU: vr.sku,
-        Available: by("available"),
+        Available: available,
         ...perLoc,
         Processing: by("processing"), "In transit": by("inTransit"), Returning: by("returning"),
         Damaged: by("damaged"), Wastage: by("wastage"), Expired: by("expired"),
-        "Stock value": by("available") * vr.price, "Purchase cost": by("available") * vr.purchasePrice,
+        "Stock value": available * vr.price, "Purchase cost": available * vr.purchasePrice,
       }
     })
     rows.sort((a, b) => a.Product.localeCompare(b.Product, undefined, { sensitivity: "base" }) || cmpVariant(a["Size / Variant"], b["Size / Variant"]) || a.SKU.localeCompare(b.SKU))
@@ -302,15 +308,15 @@ export function build(type: string, orders: Doc<"orders">[], _from: number, _to:
 }
 
 export const generate = internalAction({
-  args: { id: v.id("reports"), type: v.string(), from: v.number(), to: v.number(), source: v.optional(v.string()) },
-  handler: async (ctx, { id, type, from, to, source }) => {
+  args: { id: v.id("reports"), type: v.string(), from: v.number(), to: v.number(), source: v.optional(v.string()), realOnly: v.optional(v.boolean()) },
+  handler: async (ctx, { id, type, from, to, source, realOnly }) => {
     try {
       const def = REPORT_TYPES.find((r) => r.key === type)
       if (!def) throw new ConvexError("Unknown report type")
       let rows: Record<string, any>[] = []
       let fixedColumns: string[] | null = null // a row read back from Convex has its keys in A-Z order, so say the order
       if (type === "stock_summary") {
-        const res = await ctx.runQuery(internal.reports.stockRows, {})
+        const res = await ctx.runQuery(internal.reports.stockRows, { realOnly: realOnly || undefined })
         rows = res.rows; fixedColumns = res.columns
       } else if (type === "payments") {
         let cursor: string | null = null
@@ -342,12 +348,13 @@ export const generate = internalAction({
 })
 
 export const create = mutation({
-  args: { type: v.string(), from: v.number(), to: v.number(), source: v.optional(v.string()) },
+  args: { type: v.string(), from: v.number(), to: v.number(), source: v.optional(v.string()), realOnly: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
     const me = await requirePerm(ctx, "reports.view")
     const code = await nextCounter(ctx, "report", 1)
-    const id = await ctx.db.insert("reports", { code, type: a.type, params: { from: a.from, to: a.to, source: a.source }, status: "running", createdBy: me.staff.name, createdAt: Date.now() })
-    await ctx.scheduler.runAfter(0, internal.reports.generate, { id, ...a })
+    const realOnly = a.type === "stock_summary" && a.realOnly ? true : undefined
+    const id = await ctx.db.insert("reports", { code, type: a.type, params: { from: a.from, to: a.to, source: a.source, realOnly }, status: "running", createdBy: me.staff.name, createdAt: Date.now() })
+    await ctx.scheduler.runAfter(0, internal.reports.generate, { id, ...a, realOnly })
     return id
   },
 })
@@ -358,7 +365,7 @@ export const list = query({
     const s = await currentStaff(ctx)
     if (!s) return null
     const rows = await ctx.db.query("reports").withIndex("by_created").order("desc").take(100)
-    return rows.map(({ rows: _r, ...rest }) => ({ ...rest, label: REPORT_TYPES.find((t) => t.key === rest.type)?.label ?? rest.type, rowCount: Array.isArray(_r) ? _r.length : rest.rowCount ?? 0 }))
+    return rows.map(({ rows: _r, ...rest }) => ({ ...rest, label: REPORT_TYPES.find((t) => t.key === rest.type)?.label ?? rest.type, rowCount: Array.isArray(_r) ? _r.length : rest.rowCount ?? 0 })).map((r) => (r.params?.realOnly ? { ...r, label: `${r.label} (real stock only)` } : r))
   },
 })
 
@@ -374,7 +381,8 @@ export const get = query({
       rows = []
       for (const c of await ctx.db.query("reportChunks").withIndex("by_report", (q) => q.eq("reportId", id)).collect()) rows.push(...(c.rows as unknown[]))
     }
-    return { ...r, rows, label: REPORT_TYPES.find((t) => t.key === r.type)?.label ?? r.type }
+    const label = REPORT_TYPES.find((t) => t.key === r.type)?.label ?? r.type
+    return { ...r, rows, label: r.params?.realOnly ? `${label} (real stock only)` : label }
   },
 })
 

@@ -748,10 +748,14 @@ export const get = query({
     const accountabilityFlag = await ctx.db.query("opsFlags").withIndex("by_order", (q) => q.eq("orderId", id)).filter((q) => q.eq(q.field("status"), "open")).first()
     const customerStats = await statsForPhone(ctx, order.phone, customer)
     const partReturns = (await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", id)).collect())
-      .filter((c) => !c.deletedAt).map((c) => ({ _id: c._id, label: invoiceLabel(c), status: c.status }))
+      .filter((c) => !c.deletedAt).map((c) => ({
+        _id: c._id, label: invoiceLabel(c), status: c.status, exchange: !!c.isExchange,
+        items: c.items.map((i) => `${i.name}${i.attrs ? ` ${i.attrs}` : ""}${i.qty > 1 ? ` ×${i.qty}` : ""}`).join(", "),
+      }))
+    const exchanges = history.filter((h) => h.exchangeOfId === id && !h.deletedAt && h.status !== "cancelled").map((h) => ({ _id: h._id, label: invoiceLabel(h) }))
     const partReturnOf = order.partReturnOfId ? await ctx.db.get(order.partReturnOfId) : null
     return {
-      partReturns, partReturnOf: partReturnOf ? { _id: partReturnOf._id, label: invoiceLabel(partReturnOf) } : null,
+      partReturns, exchanges, partReturnOf: partReturnOf ? { _id: partReturnOf._id, label: invoiceLabel(partReturnOf) } : null,
       missing: false as const,
       order, events, payments, customer, customerStats, locationName: location?.name ?? "",
       partner: partner ? { _id: partner._id, name: partner.name, provider: partner.provider } : null,
@@ -1459,14 +1463,71 @@ export const splitReturn = mutation({
     id: v.id("orders"),
     lines: v.array(v.object({ index: v.number(), qty: v.number() })),
     reason: v.optional(v.string()),
+    // the old pair(s) coming back from an exchange of this order (the customer kept the new pair from that exchange)
+    exchangeId: v.optional(v.id("orders")),
   },
   handler: async (ctx, a) => {
     const me = await requirePerm(ctx, "orders.edit")
     const o = await ctx.db.get(a.id)
     if (!o || o.deletedAt) throw new ConvexError("Order not found")
+    if (a.exchangeId) {
+      const ex = await ctx.db.get(a.exchangeId)
+      if (!ex || ex.deletedAt || ex.exchangeOfId !== o._id) throw new ConvexError("That exchange order does not belong to this order")
+      return await exchangeReturnCore(ctx, o, ex, a.lines, a.reason, me.staff.name)
+    }
     return await splitReturnCore(ctx, o, a.lines, a.reason, me.staff.name)
   },
 })
+
+/** The old pair(s) of an exchange coming back (Pathao's "RE…" parcel, or handed back at the outlet). The customer paid
+ *  for the pair on this order and kept the new pair from the exchange order, so the money stays where it is: this order
+ *  keeps its items, total and payment, and the customer's record shows no return. The pairs coming back become their
+ *  own ৳0 Pending Return order (partReturnOfId, isExchange), so this order shows which pair came back and scanning this
+ *  order or its Pathao ID marks that return order Returned, which puts the pair back on the shelf (BB-12883, 29 Dec). */
+export async function exchangeReturnCore(ctx: MutationCtx, o: Doc<"orders">, ex: Doc<"orders">, lines: { index: number; qty: number }[], reasonIn: string | undefined, byName: string) {
+  if (!isDelivered(o.status)) throw new ConvexError("Only a delivered order can take back the old pair of an exchange")
+  const want = new Map<number, number>()
+  for (const l of lines) {
+    if (!Number.isInteger(l.qty) || l.qty <= 0) continue
+    want.set(l.index, (want.get(l.index) ?? 0) + l.qty)
+  }
+  if (want.size === 0) throw new ConvexError("Pick the pair that came back")
+  // pairs already taken back on an earlier old-pair return of this order can't come back twice
+  const earlier = (await ctx.db.query("orders").withIndex("by_part_return", (q) => q.eq("partReturnOfId", o._id)).collect())
+    .filter((c) => !c.deletedAt && c.isExchange && c.status !== "cancelled")
+  const backBefore = (it: Doc<"orders">["items"][number]) => earlier.reduce((s, c) => s + c.items.filter((x) => x.sku === it.sku).reduce((t, x) => t + x.qty, 0), 0)
+  const back: Doc<"orders">["items"] = []
+  for (const [idx, q] of want) {
+    const it = o.items[idx]
+    if (!it) throw new ConvexError("That item is not on this order")
+    const left = it.qty - backBefore(it)
+    if (q > left) throw new ConvexError(left <= 0 ? `${it.name}${it.attrs ? ` / ${it.attrs}` : ""} is already marked as come back` : `Only ${left} of ${it.name} left on this order`)
+    back.push({ ...it, qty: q, discount: it.price * q }) // ৳0: the customer already paid for it on this order
+  }
+  const now = Date.now()
+  const label = invoiceLabel(o)
+  const exLabel = invoiceLabel(ex)
+  const reason = reasonIn?.trim()
+  const what = back.map((i) => `${i.name}${i.attrs ? ` / ${i.attrs}` : ""} ×${i.qty}`).join(", ")
+  const rt = orderTotals(back, 0, 0, 0)
+  const invoiceNo = await nextCounter(ctx, "invoice", (await getSetting<number>(ctx, "invoiceStart")) ?? 20001)
+  const childId = await ctx.db.insert("orders", {
+    invoiceNo, status: "pending_returned", source: o.source, customerId: o.customerId, customerName: o.customerName, phone: o.phone, email: o.email,
+    address: o.address, cityName: o.cityName, zoneName: o.zoneName, areaName: o.areaName, locationId: o.locationId, deliveryType: o.deliveryType,
+    items: back, subtotal: rt.subtotal, discount: 0, deliveryFee: 0, paidAmount: 0, total: 0, due: 0,
+    paymentMethod: o.paymentMethod, courier: "manual", callCount: 0, createdByName: byName, createdAt: now, updatedAt: now, statusChangedAt: now,
+    noteCount: 0, itemCount: back.reduce((s, i) => s + i.qty, 0), hasUpsell: false, partReturnOfId: o._id, isExchange: true,
+    reason: reason || "Exchange — old pair",
+    additionalInfo: `OLD PAIR of exchange ${exLabel} (order ${label})${ex.returnConsignmentId ? ` — Pathao return ${ex.returnConsignmentId}` : ""}`,
+    purchaseCost: 0,
+  })
+  await bumpStatusCount(ctx, "pending_returned", 1)
+  const child = (await ctx.db.get(childId))!
+  await moveOrderStock(ctx, child, o.status, "pending_returned", byName) // sold → returning
+  await logOrder(ctx, childId, `Old pair of exchange ${exLabel} — ${what}. Scan ${label} or its Pathao ID when it is back in the warehouse: the scan marks this order Returned`, byName)
+  await logOrder(ctx, o._id, `Old pair from exchange ${exLabel} coming back: ${what} → return order BB-${invoiceNo}. Order total and payment unchanged`, byName)
+  return { orderId: childId, invoiceNo }
+}
 
 /** Pathao delivered only part of a parcel (the customer kept some pairs, the rest come back), or a customer returns one
  *  item later: the returned units become their own Pending Return order (partReturnOfId), the original keeps what the

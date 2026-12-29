@@ -270,7 +270,7 @@ function OrderPage() {
             <Perm perm="orders.print">
               <Button variant="outline" size="sm" onClick={() => openPrint(`/print?ids=${o._id}`)}><Printer className="size-4" /> Invoice</Button>
             </Perm>
-            {["delivered_due", "delivered_paid"].includes(status) && can("orders.edit") && (o.items.length > 1 || (o.items[0]?.qty ?? 0) > 1) && (
+            {["delivered_due", "delivered_paid"].includes(status) && can("orders.edit") && (o.items.length > 1 || (o.items[0]?.qty ?? 0) > 1 || (data.exchanges ?? []).length > 0) && (
               <Button variant="outline" size="sm" onClick={() => setPartOpen(true)}><Repeat className="size-4" /> Return one item</Button>
             )}
             {canExchange && (
@@ -333,10 +333,12 @@ function OrderPage() {
           </div>
         )}
         {(data.partReturns ?? []).length > 0 && (
-          <div className="mx-5 mt-2 rounded-md bg-tone-amber-bg px-3 py-1.5 text-sm text-tone-amber">
-            Part returned — {data.partReturns.map((c: any, i: number) => (
-              <span key={c._id}>{i > 0 ? ", " : ""}<Link to="/order" search={{ id: c._id }} className="font-semibold underline underline-offset-2">{c.label}</Link> ({STATUS_LABEL[c.status as OrderStatus] ?? c.status})</span>
-            ))}. Scanning this parcel marks that return order.
+          <div className="mx-5 mt-2 rounded-md bg-tone-amber-bg px-3 py-1.5 text-sm text-tone-amber" data-testid="part-returns">
+            {data.partReturns.map((c: any, i: number) => (
+              <div key={c._id}>
+                {c.exchange ? "Returned in exchange" : "Part returned"}{c.items ? `: ${c.items}` : ""} — <Link to="/order" search={{ id: c._id }} className="font-semibold underline underline-offset-2">{c.label}</Link> ({STATUS_LABEL[c.status as OrderStatus] ?? c.status}){i === data.partReturns.length - 1 && c.status === "pending_returned" ? ". Scanning this parcel marks that return order." : ""}
+              </div>
+            ))}
           </div>
         )}
         {data.partReturnOf && (
@@ -647,7 +649,7 @@ function OrderPage() {
       <PaymentDialog orderId={o._id} due={o.due} deliveryFee={o.deliveryFee} consignmentId={o.consignmentId} open={payOpen} onOpenChange={setPayOpen} />
       {editOpen && <EditDialog order={o} onClose={() => setEditOpen(false)} />}
       {exchangeOpen && <ExchangeDialog order={o} onClose={() => setExchangeOpen(false)} />}
-      {partOpen && <PartReturnDialog order={o} onClose={() => setPartOpen(false)} />}
+      {partOpen && <PartReturnDialog order={o} exchanges={data.exchanges ?? []} returnedBefore={(data.partReturns ?? []).filter((c: any) => c.exchange && c.status !== "cancelled").length > 0} onClose={() => setPartOpen(false)} />}
       <ReasonDialog orderId={o._id} status={status} current={o.reason} currentNote={o.reasonNote} loggedBy={o.reasonBy} loggedAt={o.reasonAt} isSuperAdmin={can("*")} open={reasonOpen} onOpenChange={setReasonOpen} />
       <CsatDialog orderId={o._id} current={o.csat} isSuperAdmin={can("*")} open={csatOpen} onOpenChange={setCsatOpen} kind="delivery" />
       <CsatDialog orderId={o._id} current={(o as any).returnCsat} isSuperAdmin={can("*")} open={returnCsatOpen} onOpenChange={setReturnCsatOpen} kind="return" />
@@ -836,22 +838,26 @@ function EditDialog({ order, onClose }: { order: Doc<"orders">; onClose: () => v
 
 /** One-click exchange: pick the reason + replacement item(s) against the already-delivered order, and it creates
  *  the linked exchange order in one shot (same backend action that used to have no button wired to it). */
-function PartReturnDialog({ order, onClose }: { order: Doc<"orders">; onClose: () => void }) {
+function PartReturnDialog({ order, exchanges, returnedBefore, onClose }: { order: Doc<"orders">; exchanges: { _id: Id<"orders">; label: string }[]; returnedBefore: boolean; onClose: () => void }) {
   const router = useRouter()
   const splitReturn = useMutation(api.orders.splitReturn)
   const [qty, setQty] = useState<Record<number, number>>({})
   const [reason, setReason] = useState("")
   const [busy, setBusy] = useState(false)
+  // an order with an exchange: the pair coming back is usually the old pair of that exchange (money stays on this order)
+  const single = order.items.length === 1 && (order.items[0]?.qty ?? 0) === 1
+  const [exId, setExId] = useState<string>(exchanges[0]?._id ?? "none")
+  const ex = exchanges.find((x) => x._id === exId)
   const picked = order.items.reduce((s, it, i) => s + Math.min(qty[i] ?? 0, it.qty), 0)
   const total = order.items.reduce((s, i) => s + i.qty, 0)
   const value = order.items.reduce((s, it, i) => s + Math.min(qty[i] ?? 0, it.qty) * it.price, 0)
   const submit = async () => {
     if (picked === 0) { toast.error("Tick the item that came back"); return }
-    if (picked >= total) { toast.error("That is every item — use Change status → Pending Return instead"); return }
+    if (!ex && picked >= total) { toast.error("That is every item — use Change status → Pending Return instead"); return }
     setBusy(true)
     try {
-      const res = await splitReturn({ id: order._id, lines: order.items.map((_, i) => ({ index: i, qty: qty[i] ?? 0 })).filter((l) => l.qty > 0), reason: reason.trim() || undefined })
-      toast.success(`Return order ${invoice(res.invoiceNo)} created — the rest stays Delivered`)
+      const res = await splitReturn({ id: order._id, lines: order.items.map((_, i) => ({ index: i, qty: qty[i] ?? 0 })).filter((l) => l.qty > 0), reason: reason.trim() || undefined, exchangeId: ex?._id })
+      toast.success(ex ? `Return order ${invoice(res.invoiceNo)} created for the old pair — this order's total stays the same` : `Return order ${invoice(res.invoiceNo)} created — the rest stays Delivered`)
       onClose()
       void router.navigate({ to: "/order", search: { id: res.orderId } })
     } catch (e) {
@@ -864,7 +870,22 @@ function PartReturnDialog({ order, onClose }: { order: Doc<"orders">; onClose: (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader><DialogTitle>Return one item</DialogTitle></DialogHeader>
-        <p className="text-sm text-muted-foreground">Only the item(s) you pick go to a new Pending Return order. The rest of this order stays Delivered.</p>
+        {exchanges.length > 0 && (
+          <div className="space-y-1.5">
+            <Label>Why is it coming back?</Label>
+            <Select value={exId} onValueChange={setExId}>
+              <SelectTrigger className="w-full" data-testid="part-return-kind"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {exchanges.map((x) => <SelectItem key={x._id} value={x._id}>Old pair of exchange {x.label}</SelectItem>)}
+                {!single && <SelectItem value="none">Customer returned it (money back, no exchange)</SelectItem>}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        <p className="text-sm text-muted-foreground">{ex
+          ? `The pair(s) you pick go to a new ৳0 Pending Return order. The customer kept the new pair from ${ex.label}, so this order's total and payment stay the same.`
+          : "Only the item(s) you pick go to a new Pending Return order. The rest of this order stays Delivered."}</p>
+        {ex && returnedBefore && <p className="text-xs text-tone-amber">An old pair of this order is already marked as come back. Pick only a pair that hasn't been.</p>}
         <div className="space-y-2">
           {order.items.map((it, i) => (
             <div key={i} className="flex items-center gap-3 rounded-md border p-2">
@@ -886,7 +907,9 @@ function PartReturnDialog({ order, onClose }: { order: Doc<"orders">; onClose: (
           <Label>Reason (optional)</Label>
           <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. size didn't fit" />
         </div>
-        {picked > 0 && <p className="text-sm">Returning {picked} item{picked > 1 ? "s" : ""} worth {taka(value)}. This order's total becomes {taka(Math.max(0, order.total - value))}.</p>}
+        {picked > 0 && (ex
+          ? <p className="text-sm">{picked} old pair{picked > 1 ? "s" : ""} coming back. This order's total stays {taka(order.total)}.</p>
+          : <p className="text-sm">Returning {picked} item{picked > 1 ? "s" : ""} worth {taka(value)}. This order's total becomes {taka(Math.max(0, order.total - value))}.</p>)}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={submit} disabled={busy || picked === 0}>Create return order</Button>

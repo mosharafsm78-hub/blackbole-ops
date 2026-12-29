@@ -346,6 +346,7 @@ function DownloadReports() {
   const [from, setFrom] = useState(bdDate(startOfDayBD() - 29 * DAY))
   const [to, setTo] = useState(bdDate(startOfDayBD()))
   const [source, setSource] = useState("any")
+  const [stockKind, setStockKind] = useState<"all" | "real">("all")
   const [busy, setBusy] = useState(false)
   const [openId, setOpenId] = useState<Id<"reports"> | null>(null)
 
@@ -360,6 +361,17 @@ function DownloadReports() {
               <SelectContent>{(types ?? []).map((t) => <SelectItem key={t.key} value={t.key}>{t.label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
+          {type === "stock_summary" && (
+            <div className="space-y-1"><Label className="text-xs">Stock</Label>
+              <Select value={stockKind} onValueChange={(x) => setStockKind(x as "all" | "real")}>
+                <SelectTrigger className="w-64" data-testid="stock-kind"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All stock (fake pairs included)</SelectItem>
+                  <SelectItem value="real">Real stock only (no fake pairs)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           {type !== "stock_summary" && <>
             <div className="space-y-1"><Label className="text-xs">From</Label><Input type="date" className="w-40" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
             <div className="space-y-1"><Label className="text-xs">To</Label><Input type="date" className="w-40" value={to} onChange={(e) => setTo(e.target.value)} /></div>
@@ -373,7 +385,7 @@ function DownloadReports() {
           <Button disabled={busy} onClick={async () => {
             setBusy(true)
             try {
-              const id = await create({ type, from: fromInput(from), to: fromInput(to) + DAY - 1, source: source === "any" ? undefined : source })
+              const id = await create({ type, from: fromInput(from), to: fromInput(to) + DAY - 1, source: source === "any" ? undefined : source, realOnly: type === "stock_summary" && stockKind === "real" ? true : undefined })
               setOpenId(id); toast.success("Report is being prepared")
             } catch (e) { toast.error(errMsg(e)) } finally { setBusy(false) }
           }}><FileSpreadsheet className="size-4" /> Create report</Button>
