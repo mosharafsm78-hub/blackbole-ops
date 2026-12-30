@@ -5649,5 +5649,12 @@
       ],
       "note": "Pathao partial delivery: Pathao collected 1460, so the 1380 pair was kept"
     }
+  },
+  {
+    "id": "2026-12-30-bb14139-to-delta-force",
+    "fn": "mission:exchangeToMission",
+    "args": {
+      "invoiceNo": 14139
+    }
   }
 ]

@@ -987,3 +987,24 @@ export const linkedCampaigns = internalAction({
     return out
   },
 })
+
+/** An exchange that the team turned into a paid parcel from the mission warehouse (Emon, 30 Dec: "move that order",
+ *  BB-14139): it ships on the mission's Pathao account and counts on the mission page like any mission parcel.
+ *  Keeps its link to the order it replaces. */
+export const exchangeToMission = internalMutation({
+  args: { invoiceNo: v.number() },
+  handler: async (ctx, { invoiceNo }) => {
+    const o = await ctx.db.query("orders").withIndex("by_invoice", (q) => q.eq("invoiceNo", invoiceNo)).first()
+    if (!o || o.deletedAt) return { done: false, why: "not found" }
+    if (o.consignmentId) return { done: false, why: "already booked with Pathao" }
+    const cfg = await missionCfg(ctx)
+    const mp = await readyPartner(ctx, cfg)
+    if (!cfg || !mp || !cfg.locationId) return { done: false, why: "mission Pathao account not ready" }
+    if (o.locationId !== cfg.locationId) return { done: false, why: "not in the mission warehouse" }
+    await ctx.db.patch(o._id, {
+      isExchange: false, mission: MISSION, deliveryPartnerId: mp._id, deliveryPartnerName: mp.name, courier: "pathao", updatedAt: Date.now(),
+    })
+    await ctx.db.insert("orderEvents", { orderId: o._id, type: "log", text: `${cfg.name}: paid parcel from the mission warehouse, ships on ${mp.name}${o.deliveryPartnerName ? ` instead of ${o.deliveryPartnerName}` : ""}`, byName: "System", at: Date.now() })
+    return { done: true, partner: mp.name }
+  },
+})
