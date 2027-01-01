@@ -24,6 +24,7 @@ import { WinBackSettings } from "@/components/win-back-settings"
 import { AccountabilitySettings } from "@/components/accountability-settings"
 import { KpiRulesSettings } from "@/components/kpi-rules-settings"
 import { RevenueTargetSettings } from "@/components/revenue-target-settings"
+import { TikTokLeadsSettings } from "@/components/tiktok-leads-settings"
 
 export const Route = createFileRoute("/_app/settings")({
   component: () => (
@@ -58,6 +59,7 @@ function SettingsPage() {
           <TabsTrigger value="winback">Win-back</TabsTrigger>
           <TabsTrigger value="warehouses">Warehouses</TabsTrigger>
           <TabsTrigger value="meta">Meta ads</TabsTrigger>
+          <TabsTrigger value="tiktok">TikTok leads</TabsTrigger>
           <TabsTrigger value="team" disabled={!can("team.manage")}>{!can("team.manage") && <Lock className="size-3" />}Team</TabsTrigger>
           <TabsTrigger value="roles" disabled={!can("team.manage")}>{!can("team.manage") && <Lock className="size-3" />}Roles</TabsTrigger>
           <TabsTrigger value="accountability" disabled={!can("team.manage")}>{!can("team.manage") && <Lock className="size-3" />}Accountability</TabsTrigger>
@@ -72,6 +74,7 @@ function SettingsPage() {
         <TabsContent value="winback"><WinBackSettings /></TabsContent>
         <TabsContent value="warehouses"><WarehousesTab /></TabsContent>
         <TabsContent value="meta"><MetaAdsTab /></TabsContent>
+        <TabsContent value="tiktok"><TikTokLeadsSettings /></TabsContent>
         {can("team.manage") && <TabsContent value="team"><TeamTab /></TabsContent>}
         {can("team.manage") && <TabsContent value="roles"><RolesTab /></TabsContent>}
         {can("team.manage") && <TabsContent value="accountability"><AccountabilitySettings /></TabsContent>}

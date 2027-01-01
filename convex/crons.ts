@@ -17,6 +17,8 @@ crons.interval("pathao exchange parcels", { minutes: 60 }, internal.pathao.cronT
 // automatic order confirmation calls: start due calls every minute (does nothing while switched off)
 // Shopify → Ops product sync (price, title, description, tags, SEO…): marketing edits in Shopify show up in Ops within minutes
 crons.interval("shopify product pull", { minutes: 15 }, internal.shopifyPull.run, {})
+// TikTok COD form leads → Pending orders (convex/tiktokLeads.ts; does nothing until Settings → TikTok leads has a token)
+crons.interval("tiktok lead orders", { minutes: 15 }, internal.tiktokLeads.pull, {})
 crons.interval("shopify clearance codes", { minutes: 60 }, internal.shopifyDiscounts.syncAll, {})
 // COD-popup orders: fill in the ad campaign from the order attributes (Marketing OS matches orders to ads with it)
 crons.interval("shopify order campaigns", { hours: 1 }, internal.campaignBackfill.run, {})

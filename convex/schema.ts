@@ -703,6 +703,22 @@ export default defineSchema({
 
   // Key/value settings. Secret values are only read server-side.
   settings: defineTable({ key: v.string(), value: v.any() }).index("by_key", ["key"]),
+  // TikTok Instant Form leads and what Ops did with each (convex/tiktokLeads.ts)
+  tiktokLeads: defineTable({
+    leadId: v.string(),
+    leadAt: v.number(),
+    formId: v.string(),
+    formName: v.string(),
+    campaignName: v.string(),
+    name: v.string(),
+    phone: v.string(),
+    size: v.string(),
+    processedAt: v.number(),
+    result: v.string(), // ordered | skipped | problem
+    reason: v.optional(v.string()),
+    orderId: v.optional(v.id("orders")),
+    invoiceNo: v.optional(v.number()),
+  }).index("by_lead", ["leadId"]).index("by_processed", ["processedAt"]),
   // Automatic order confirmation calls (press 1 confirm / 2 cancel / 3 talk to us)
   autoCalls: defineTable({
     orderId: v.id("orders"),

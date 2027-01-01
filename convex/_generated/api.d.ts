@@ -37,6 +37,7 @@ import type * as subscribers from "../subscribers.js";
 import type * as survey from "../survey.js";
 import type * as team from "../team.js";
 import type * as themes from "../themes.js";
+import type * as tiktokLeads from "../tiktokLeads.js";
 import type * as website from "../website.js";
 import type * as waNotify from "../waNotify.js";
 import type * as whatsappVerify from "../whatsappVerify.js";
@@ -50,6 +51,7 @@ declare const fullApi: ApiFromModules<{
   accounting: typeof accounting;
   admin: typeof admin;
   ads: typeof ads;
+  tiktokLeads: typeof tiktokLeads;
   auth: typeof auth;
   catalog: typeof catalog;
   checklist: typeof checklist;
