@@ -201,10 +201,16 @@ export const placeLead = internalMutation({
       return result
     }
     if (!/^01[3-9]\d{8}$/.test(phone)) return await record("problem", `Phone number looks wrong (${l.phone || "empty"})`)
+    const byPhone = (await ctx.db.query("orders").withIndex("by_phone", (q) => q.eq("phone", phone)).collect()).filter((o) => !o.deletedAt)
+    // placed by hand from this lead (TikTok tag, after the lead came in): link it, so it counts as a lead order
+    const hand = byPhone.filter((o) => o.source === TIKTOK_LEAD_SOURCE && !o.externalId && o.createdAt >= base.leadAt - 3600000)
+      .sort((x, y) => x.createdAt - y.createdAt)[0]
+    if (hand) {
+      await ctx.db.patch(hand._id, { externalId: EXT_PREFIX + l.leadId, origin: hand.origin ?? `TikTok: ${l.campaignName || l.formName}` })
+      return await record("ordered", "Placed by hand", hand)
+    }
     // customer care may already have keyed it in from a call or chat
-    const recent = (await ctx.db.query("orders").withIndex("by_phone", (q) => q.eq("phone", phone)).collect())
-      .filter((o) => !o.deletedAt && o.createdAt > Date.now() - SKIP_IF_ORDERED_DAYS * DAY)
-      .sort((x, y) => y.createdAt - x.createdAt)[0]
+    const recent = byPhone.filter((o) => o.createdAt > Date.now() - SKIP_IF_ORDERED_DAYS * DAY).sort((x, y) => y.createdAt - x.createdAt)[0]
     if (recent) return await record("skipped", `Already has order BB-${recent.invoiceNo} from the last ${SKIP_IF_ORDERED_DAYS} days`, recent)
     const rule = c.forms?.[l.formId]
     if (!rule?.skuPattern) return await record("problem", `No product set for form "${l.formName}" (Settings → TikTok leads)`)

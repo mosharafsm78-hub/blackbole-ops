@@ -77,6 +77,25 @@ describe("TikTok leads → Pending orders", () => {
     expect(await t.mutation(internal.tiktokLeads.placeLead, { lead: { ...leadsFromCsv(CSV)[0], leadId: "7001" } })).toBe("known")
   })
 
+  it("links an order placed by hand with the TikTok tag instead of skipping it", async () => {
+    const { t, as, dhaka } = await setup()
+    const v = (await t.run((ctx) => ctx.db.query("variants").withIndex("by_sku", (q) => q.eq("sku", "BB-SN-ZFKM-OLIVE-42")).unique()))!
+    const mk = (phone: string, source: string) => as.mutation(api.orders.create, {
+      source, customerName: "Hand", phone, address: "Road 5, Mymensingh sadar", locationId: dhaka, deliveryType: "regular",
+      items: [{ variantId: v._id, qty: 1, price: 1580, discount: 0 }], discount: 0, deliveryFee: 90, advanceAmount: 0, advanceMethod: "bKash", approve: false,
+    })
+    await mk("01711000001", "TikTok")
+    await mk("01711000002", "Facebook")
+    const [a] = leadsFromCsv(CSV)
+    const lead = { ...a, createdAt: Date.now() - 3600000 }
+    expect(await t.mutation(internal.tiktokLeads.placeLead, { lead })).toBe("ordered")
+    expect(await t.run((ctx) => ctx.db.query("orders").withIndex("by_external", (q) => q.eq("externalId", "tiktok:9001")).unique())).toMatchObject({ customerName: "Hand" })
+    expect(await t.run((ctx) => ctx.db.query("orders").collect())).toHaveLength(2) // no second order
+    // a Facebook order by the same number is not this lead: skipped, not linked
+    expect(await t.mutation(internal.tiktokLeads.placeLead, { lead: { ...lead, leadId: "9100", phone: "01711000002" } })).toBe("skipped")
+    expect((await as.query(api.tiktokLeads.overview, {}))!.totals.total).toBe(1)
+  })
+
   it("counts success by status", () => {
     const s = (st: string) => ({ status: st as any })
     expect(successCounts([s("pending"), s("cancelled"), s("approved"), s("delivered_paid"), s("returned"), s("in_transit")]))
